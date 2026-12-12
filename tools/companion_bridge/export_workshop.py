@@ -23,7 +23,7 @@ def main():
     if destination.exists():
         parser.error("Output must be a new directory.")
     files = subprocess.check_output(
-        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root
+        ["git", "ls-files", "-z", "--cached"], cwd=root
     ).decode("utf-8").split("\0")
     selected = []
     for name in sorted(set(files)):

@@ -1,6 +1,6 @@
 # 本机动作与语音助手
 
-助手让你用文字或语音与游戏里的伙伴交谈，也能请模型根据伙伴看到的物品和实际动作回执安排工作。使用游戏自带的伙伴指令时，可以一直关闭「AI大模型模式」。[返回玩家手册](../../docs/player-guide.md) · [English setup](../../docs/en/player-guide.md#optional-local-assistant)
+可以用这个助手跟伙伴说话，也可以请她做事，比如把几块木头放进指定箱子。跟随、砍树等游戏内置指令平时照常用，需要语音或大模型时再开助手。 [玩家手册](../../docs/player-guide.md) · [English setup](../../docs/en/player-guide.md#optional-local-assistant)
 
 ## Windows 开房或加入房间
 
@@ -13,7 +13,7 @@
 | DeepSeek API | 在「大模型设置」中填写自己的 API Key，保存并重启助手。也可把模组根目录的 `AssistantAPI.example.json` 复制为 `AssistantAPI.json` 后填写 |
 | DeepSeek 或豆包网页 | 在 Chrome 或 Edge 的扩展管理页开启开发者模式，加载已解压的 `tools/companion_bridge/browser_extension`。打开并登录模型网页，刷新页面，在扩展中粘贴助手给出的**网页连接码**，选择「连接当前标签页」 |
 
-六位码用来配对游戏，网页连接码用来配对浏览器扩展。网页和 API 都会把对话及本轮所需的游戏状态交给所选模型服务。API 费用由 Key 持有人承担，主动闲聊默认关闭。模型或设置变化后重启助手生效。
+六位游戏码填在助手设置里，网页连接码填在浏览器扩展里。两种接入方式都会向所选模型服务发送对话和相关游戏状态。API 费用记在 Key 持有人的账户上，主动闲聊默认关闭。改过模型设置后，重启助手即可。
 
 ### API 配置
 
@@ -61,6 +61,7 @@ sh ./StartAssistantLinux.sh
 | 游戏一直等待配对 | 核对模组开关、专服连接方式和六位码。若此前手动断开，在对应的本地或专服控制台用实际配对码执行 `c_myfriend_ai("start", "321151")`。手动断开使用 `c_myfriend_ai("stop")` |
 | 网页有回复，伙伴没说话 | 打开助手的诊断日志，确认连接的是当前已登录的标签页。扩展更新后需重载扩展并刷新模型网页 |
 | 助手打不开 | 查看模组目录下的 `tools/companion_bridge/.local/logs/startup-error.log`。可用同目录的 `start.ps1 -CheckOnly` 检查启动环境 |
+| Windows 或 Whisper 都听不到 | 在 Windows 的「设置 → 系统 → 声音 → 输入」里选择麦克风，确认静音已解除，再点「开始测试」 |
 | 离线识别准备失败 | 查看 `tools/companion_bridge/.local/logs/voice-setup.log`。移动模组目录后可在设置里重新准备语音 |
 
 游戏配对及语音偏好在 `tools/companion_bridge/.local/settings.json`。下载的模型、运行库和日志也在 `.local/`。网页连接码在 Windows 当前用户的 `%LOCALAPPDATA%/JourneyTogether/companion_bridge/web-pairing.json`，其他系统使用 `~/.local/share/JourneyTogether/companion_bridge/web-pairing.json`。更新时保留这些数据。
@@ -69,4 +70,4 @@ sh ./StartAssistantLinux.sh
 
 开发者可通过「动作调用」面板或 `--adapter` 接入自选模型。参数、动作回执、任务接管及跨分片边界见[接口文档](../../docs/BODY_API.md)和[适配器示例](provider.example.py)。
 
-制作创意工坊上传目录时，从仓库根目录运行 `python -B tools/companion_bridge/export_workshop.py`。脚本生成独立目录并重新写入空密钥配置。检查导出内容后，再由维护者选择该目录上传。
+在仓库根目录运行 `python -B tools/companion_bridge/export_workshop.py` 可以生成创意工坊上传目录。脚本按 Git 已跟踪的文件清单取当前内容，并生成空密钥配置。新增的发布文件先用 `git add` 加入清单。核对导出目录后，在创意工坊上传工具里选中它。

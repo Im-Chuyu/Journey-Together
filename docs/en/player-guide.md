@@ -4,7 +4,7 @@
 
 ## Installation and controls
 
-Enable Journey Together under **Server Mods**. For a source install, extract the mod folder into the game's `mods/` directory. Opening that folder should take you straight to `modinfo.lua` and `modmain.lua`. The host and clients need the same version. Dedicated servers need the mod enabled on both the forest and cave shards.
+Enable Journey Together under **Server Mods**. If you downloaded the source, extract it into the game's `mods/` directory. Check that `modinfo.lua` and `modmain.lua` sit directly inside the mod folder. Everyone on the server needs the same version. Enable the mod in both the forest and caves on a dedicated server.
 
 Your first companion is Wendy, usually near the Florid Postern or another world entrance. An existing world restores its saved companion. You can choose a vanilla character or one supplied by another loaded mod. Compatibility depends on the character's custom inventory, equipment and actions.
 
@@ -22,7 +22,7 @@ To end a fishing order, add **Stop Fishing** to a wheel slot and use it while yo
 
 After a body exchange, you play the companion’s character while the AI plays yours. Reconnect with the same account within **15 real-time minutes** to continue the exchange. The host can set the grace period to 5, 15, 30 or 60 minutes. A running deadline survives a world save and restart.
 
-Once time expires and the AI finishes its current busy action, the companion returns and another player can exchange with it. If you borrowed Wendy as Wilson, Wendy keeps what she carried after the game processed your logout. When you return, you receive what AI Wilson actually carried at handover. Items the game dropped on logout stay on the ground. Death stays with the body.
+After the grace period, the companion finishes her current action and returns to her own body. Another player can then swap with her. If you swapped from Wilson into Wendy, Wendy keeps what she was carrying after you logged out. When you rejoin, you get Wilson back with whatever he had at the handover. Anything dropped at logout stays on the ground. A body that died still needs to be revived.
 
 Travel between the forest and caves and character selection at the portal preserve the exchange. If the two bodies are on different shards when time expires, both servers must be connected to finish the handover.
 

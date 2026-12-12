@@ -5,7 +5,8 @@ server_log.txt
 client_log.txt
 *.dmp
 
-# All tests and validation artifacts stay local; do not publish them to GitHub.
+# Local maintenance notes, tests, and assistant data
+/AGENTS.md
 /tests/
 tools/companion_bridge/.local/
 AssistantAPI.json
