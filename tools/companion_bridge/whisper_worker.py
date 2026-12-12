@@ -70,33 +70,40 @@ def main():
             raise ValueError("wave mode requires --wave")
         transcribe(args.wave)
         return
+    ready = False
     while True:
         frames, lead = [], deque(maxlen=3)
         silence, voiced, recorded = 0.0, 0.0, 0.0
         deadline = time.monotonic() + 20
         with sd.InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=3200) as stream:
+            if not ready:
+                emit(status="listening", backend="whisper")
+                ready = True
             while time.monotonic() < deadline and not (args.mode=="hold" and finished.is_set()):
                 audio, overflow = stream.read(3200)
                 audio = audio[:, 0].copy()
+                if args.mode == "hold":
+                    frames.append(audio)
+                    continue
                 if paused.is_set() or time.monotonic() < resume_at[0]:
                     frames.clear(); lead.clear(); silence = voiced = recorded = 0.0
                     continue
                 rms = float(np.sqrt(np.mean(audio * audio)))
                 if not frames:
                     lead.append(audio)
-                    if rms < .008:
+                    if rms < .004:
                         continue
                     frames.extend(lead); lead.clear()
                 else:
                     frames.append(audio)
                 recorded += .2
-                if rms >= .008:
+                if rms >= .004:
                     voiced += .2; silence = 0
                 else:
                     silence += .2
                 if (recorded >= 12 or silence >= .9) and args.mode != "hold":
                     break
-        if frames and voiced >= .3:
+        if frames and (len(frames) >= 2 if args.mode == "hold" else voiced >= .3):
             transcribe(np.concatenate(frames))
         elif args.mode != "continuous":
             emit(status="no_speech", text="", backend="whisper")

@@ -198,6 +198,7 @@ def desktop(store, server, language):
     listener_stop = threading.Event()
     held_release = threading.Event()
     held_recording = [False]
+    voice.on_capture_ready = lambda: store.notify("recognition_ready")
 
     local_inputs = {}
 
@@ -239,7 +240,7 @@ def desktop(store, server, language):
         if listening[0]: return
         speech_epoch[0] += 1; voice.stop()
         held_release.clear(); held_recording[0] = True; listening[0] = True
-        message.config(text="按住录音中，松开快捷键后识别。")
+        message.config(text="正在启动麦克风，请按住快捷键等录音提示。")
         def recognize_held():
             result = voice.listen_held(held_release)
             if not closed.is_set(): store.notify("recognition", result=result)
@@ -257,7 +258,7 @@ def desktop(store, server, language):
         listening[0], continuous[0] = True, True
         listener_stop.clear()
         continuous_button.config(text="停止持续语音")
-        message.config(text="持续语音已开启，直接说话即可；再次点击按钮关闭麦克风。")
+        message.config(text="正在启动持续语音，麦克风就绪后请说话。")
         def recognize_continuously():
             try:
                 voice.listen_continuously(lambda result: store.notify("recognition", result=result, continuous=True), listener_stop)
@@ -318,10 +319,15 @@ def desktop(store, server, language):
             except queue.Empty:
                 break
             kind = event["kind"]
-            if kind == "recognition":
+            if kind == "recognition_ready":
+                if held_recording[0]: message.config(text="正在录音，可以说话。松开快捷键后识别。")
+            elif kind == "recognition":
+                result = event["result"]
+                if result.get("status") == "listening":
+                    if continuous[0]: message.config(text="持续语音已开启，可以说话。")
+                    continue
                 if not event.get("continuous"): listening[0] = False; held_recording[0] = False
                 elif not continuous[0]: continue
-                result = event["result"]
                 text = result.get("text", "")
                 if text:
                     entry.delete("1.0", "end"); entry.insert("1.0", text)
@@ -372,7 +378,8 @@ def desktop(store, server, language):
         status = "游戏已连接" if store.is_connected() else "等待游戏配对"
         if getattr(store.adapter, "diagnostics_kind", None) == "api":
             usage = store.adapter.diagnostics()
-            status += f' · API请求{usage["requests"]}次 · 输入{usage["prompt_tokens"]}/输出{usage["completion_tokens"]} tokens'
+            status += (f' · 最近请求 输入{usage["last_prompt_tokens"]}/输出{usage["last_completion_tokens"]}'
+                       f' · 累计{usage["requests"]}次 输入{usage["prompt_tokens"]}/输出{usage["completion_tokens"]} tokens')
         if hasattr(store.adapter, "connection_state"):
             status += {"connected": " · 模型网页已连接", "background": " · 网页后台等待（仍可发送）",
                        "disconnected": " · 网页暂未连通，请检查浏览器"}[store.adapter.connection_state()]

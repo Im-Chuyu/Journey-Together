@@ -65,6 +65,8 @@ public static class CompanionHeldRecognition {
         engine.RecognizeCompleted += done;
         try {
             engine.RecognizeAsync(RecognizeMode.Multiple);
+            Console.WriteLine("{\"status\":\"listening\"}");
+            Console.Out.Flush();
             Task.Run(() => Console.ReadLine()).Wait(TimeSpan.FromSeconds(seconds));
             engine.RecognizeAsyncStop();
             if (!completed.Wait(3000)) engine.RecognizeAsyncCancel();
@@ -82,6 +84,8 @@ public static class CompanionHeldRecognition {
             exit 0
         }
         if ($Mode -eq 'continuous') {
+            [Console]::WriteLine('{"status":"listening"}')
+            [Console]::Out.Flush()
             while ($true) {
                 $result = $recognizer.Recognize([TimeSpan]::FromSeconds($Seconds))
                 if ($null -ne $result) {

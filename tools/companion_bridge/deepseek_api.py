@@ -13,6 +13,8 @@ from .model import context_data, validate_plan
 from .personas import instruction
 
 MAX_RESPONSE = 2 * 1024 * 1024
+CONTEXT_BYTES = 20000
+RECEIPT_BYTES = 8000
 PLAN_SCHEMA = {"type": "object", "properties": {
     "goal": {"type": "string"},
     "constraints": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
@@ -24,10 +26,68 @@ API_INSTRUCTIONS = """
 
 行动前短话填顶层工具参数 _text，任务笔记填 _plan，沿用前文 plan 的字段与长度限制，完整更新或省略保留。这两个字段仅用于顶层工具参数，序列子步骤只含该步骤的游戏参数。
 
-聊天和收尾直接输出玩家可读短话，台词少于600 UTF-8字节，尽量100汉字内。最终文字或 say 会结束本轮，任务可推进时继续调用工具。静默用 say(text="",speak=false)。
+聊天和收尾直接输出玩家可读短话。content、say.text 和 _text 均只填纯文本，不加 XML、HTML 或代码块。台词少于600 UTF-8字节，尽量100汉字内。最终文字或 say 会结束本轮，任务可推进时继续调用工具。静默用 say(text="",speak=false)。
 
-user 消息提供玩家原话和完整 snapshot。tool 消息续接同一轮，提供实际回执、任务笔记和快照增量。snapshot_update.set 替换同名字段，remove 删除字段，其余沿用前值。参数纠错也按 tool 回执处理。
+user 消息提供玩家原话和精简 snapshot。缺失的细节用定向查询取得。tool 消息续接同一轮，提供实际回执、任务笔记和快照增量。snapshot_update.set 替换同名字段，remove 删除字段，其余沿用前值。参数纠错也按 tool 回执处理。context_compacted 表示已用当前快照、原要求和执行摘要接续任务。details_limited 表示回执细节有省略，需要时按目标或更小范围复查。已执行的动作不要重新执行。
 """
+
+
+def packed(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def byte_size(value):
+    return len(packed(value).encode("utf-8"))
+
+
+def slim_schema(value):
+    if isinstance(value, dict):
+        return {key: slim_schema(item) for key, item in value.items()
+                if key != "description" or item and not item.startswith("Entity identity within this game connection.")}
+    if isinstance(value, list):
+        return [slim_schema(item) for item in value]
+    return value
+
+
+def compact_snapshot(snapshot):
+    snapshot = dict(snapshot)
+    environment = snapshot.get("environment")
+    if isinstance(environment, dict):
+        fields = ("handle", "name", "prefab", "position", "distance", "kind", "ghost", "health",
+                  "accessible", "count", "surface", "platform")
+        snapshot["environment"] = {
+            key: [{field: entity[field] for field in fields if field in entity} for entity in value[:4]
+                  if isinstance(entity, dict)] if isinstance(value, list) else value
+            for key, value in environment.items()}
+        snapshot["environment"]["limited"] = True
+    if isinstance(snapshot.get("inventory"), list):
+        snapshot["inventory"] = [{key: value for key, value in item.items()
+                                  if key not in {"position", "distance", "burnable", "building", "burning"}}
+                                 for item in snapshot["inventory"] if isinstance(item, dict)]
+    return snapshot
+
+
+def compact_receipt(receipt):
+    receipt = {key: value for key, value in receipt.items()
+               if key not in {"event_id", "request_id", "revision"}}
+    if byte_size(receipt) <= RECEIPT_BYTES:
+        return receipt
+
+    def shorten(value, breadth):
+        if isinstance(value, dict):
+            return {key: shorten(item, breadth) for key, item in value.items()}
+        if isinstance(value, list):
+            return [shorten(item, breadth) for item in value[:breadth]]
+        if isinstance(value, str):
+            return value[:350]
+        return value
+
+    for breadth in (12, 4):
+        reduced = shorten(receipt, breadth)
+        if byte_size(reduced) <= RECEIPT_BYTES:
+            return {**reduced, "details_limited": True}
+    return {**{key: value for key, value in receipt.items()
+               if key in {"skill", "status", "reason", "action_id"}}, "details_limited": True}
 
 
 class ToolArgumentError(ValueError):
@@ -89,9 +149,9 @@ def validate(value, schema, path="arguments"):
 def native_tools(tools):
     result = []
     for tool in tools:
-        function = copy.deepcopy(tool)
+        function = slim_schema(tool)
         function["parameters"]["properties"].update({
-            "_text": {"type": "string", "description": "Optional short speech before this action."},
+            "_text": {"type": "string"},
             "_plan": copy.deepcopy(PLAN_SCHEMA)})
         result.append({"type": "function", "function": function})
     return result
@@ -100,6 +160,9 @@ def native_tools(tools):
 def speech(value):
     if value is None:
         return ""
+    if isinstance(value, str):
+        value = re.sub(r"(?:\\)?</?(?:say|text|speak|response|assistant)\s*>", "", value,
+                       flags=re.IGNORECASE).strip()
     if not isinstance(value, str) or len(value.encode("utf-8")) > 600:
         raise ValueError("模型台词超过600 UTF-8字节或格式错误。")
     return value
@@ -107,6 +170,7 @@ def speech(value):
 
 class DeepSeekAPIAdapter:
     diagnostics_kind = "api"
+    max_turn_rounds = 12
 
     def __init__(self, config):
         if not config.get("api_key"):
@@ -122,6 +186,8 @@ class DeepSeekAPIAdapter:
         self.last_snapshot = {}
         self.pending = None
         self.request_count = self.prompt_tokens = self.completion_tokens = 0
+        self.last_prompt_tokens = self.last_completion_tokens = 0
+        self.turn_id = None
 
     def _post(self, payload, cancelled):
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
@@ -176,37 +242,49 @@ class DeepSeekAPIAdapter:
             return {}
         tools = native_tools(context.get("tools", []))
         schemas = {tool["function"]["name"]: tool["function"]["parameters"] for tool in tools}
+        receipts = context.get("results", [])
+        turn_id = context.get("turn_id")
         with self.lock:
             cancelled = self.cancelled
             if self.closed or cancelled.is_set():
                 raise ValueError("request_superseded")
-            messages = copy.deepcopy(self.messages) if context.get("results") else []
+            messages = list(self.messages) if receipts and turn_id == self.turn_id else []
             pending = self.pending if messages else None
             previous_snapshot = self.last_snapshot if messages else {}
-        if not messages:
-            common = Path(__file__).with_name("model_instructions.md").read_text(encoding="utf-8")
-            common = common.split("\n只输出一个JSON", 1)[0]
-            messages = [{"role": "system", "content": common + "\n" + API_INSTRUCTIONS
-                         + "\n当前角色语气：\n" + instruction(context.get("snapshot", {}))}]
         data = context_data(context)
         # API tools carry their schemas; previous receipts are already tool messages.
         data.pop("tools", None)
         data.pop("results", None)
-        snapshot = data["snapshot"]
+        snapshot = data["snapshot"] = compact_snapshot(data["snapshot"])
+        execution = data.pop("execution")
         if pending:
-            receipts = context.get("results", [])
             if not receipts or receipts[-1].get("skill") != pending["function"]["name"]:
                 raise ValueError("API工具回执与当前任务不一致，已停止。")
-            for key in ("snapshot", "utterance", "original_request", "history", "last_task"):
-                data.pop(key, None)
-            data["snapshot_update"] = {
+            update = {key: value for key, value in data.items()
+                      if key not in {"snapshot", "utterance", "original_request", "history", "last_task"}}
+            update["snapshot_update"] = {
                 "set": {key: value for key, value in snapshot.items() if key not in previous_snapshot or value != previous_snapshot[key]},
                 "remove": [key for key in previous_snapshot if key not in snapshot],
             }
             messages.append({"role": "tool", "tool_call_id": pending["id"],
-                             "content": json.dumps({**receipts[-1], **data}, ensure_ascii=False, separators=(",", ":"))})
-        else:
-            messages.append({"role": "user", "content": json.dumps(data, ensure_ascii=False, separators=(",", ":"))})
+                             "content": packed({**compact_receipt(receipts[-1]), **update})})
+        if not pending or len(messages) >= 10 or byte_size(messages) > CONTEXT_BYTES:
+            common = Path(__file__).with_name("model_instructions.md").read_text(encoding="utf-8")
+            common = common.split("\n只输出一个JSON", 1)[0]
+            messages = [{"role": "system", "content": common + "\n" + API_INSTRUCTIONS
+                         + "\n当前角色语气：\n" + instruction(snapshot)}]
+            data["history"] = [{**entry, **{key: entry[key][:240] for key in ("user", "assistant")
+                                           if isinstance(entry.get(key), str)}}
+                               for entry in data["history"][-4:]]
+            if receipts:
+                data["context_compacted"] = True
+                data["results"] = [compact_receipt(receipts[-1])]
+                data["execution"] = execution
+                if byte_size(data) > CONTEXT_BYTES:
+                    data["execution"] = {**execution, "completed_actions": execution["completed_actions"][-12:],
+                                         "limited": True}
+                    data["history"] = []
+            messages.append({"role": "user", "content": packed(data)})
         payload = {"model": self.config["model"], "messages": messages, "stream": False,
                    "max_tokens": self.config["max_tokens"],
                    "thinking": {"type": "enabled" if self.config["thinking"] else "disabled"}}
@@ -245,6 +323,7 @@ class DeepSeekAPIAdapter:
                 self.messages = messages + [self._saved_message(message)]
                 self.last_snapshot = copy.deepcopy(snapshot)
                 self.pending = pending
+                self.turn_id = turn_id
             LOG.info("api_response skill=%s", decision.get("skill", "chat"))
             return decision
 
@@ -264,6 +343,12 @@ class DeepSeekAPIAdapter:
                 value = usage.get(field) if isinstance(usage, dict) else None
                 if type(value) is int and value >= 0:
                     setattr(self, field, getattr(self, field) + value)
+                    setattr(self, "last_" + field, value)
+        if isinstance(usage, dict):
+            counts = [usage.get(key) for key in ("prompt_tokens", "completion_tokens",
+                                                "prompt_cache_hit_tokens", "prompt_cache_miss_tokens")]
+            LOG.info("api_usage input=%s output=%s cache_hit=%s cache_miss=%s",
+                     *(value if type(value) is int and value >= 0 else None for value in counts))
 
     def _decision(self, response, context, schemas):
         choices = response.get("choices")
@@ -296,6 +381,8 @@ class DeepSeekAPIAdapter:
             except ValueError:
                 raise ValueError("API工具参数不是有效JSON。") from None
             validate(arguments, schemas[name], name + ".arguments")
+            if name == "say" and "text" in arguments:
+                arguments["text"] = speech(arguments["text"])
             plan = arguments.pop("_plan", None)
             if plan is not None:
                 try:
@@ -319,7 +406,8 @@ class DeepSeekAPIAdapter:
     def diagnostics(self):
         with self.lock:
             return {"requests": self.request_count, "prompt_tokens": self.prompt_tokens,
-                    "completion_tokens": self.completion_tokens, "pending": self.connection is not None}
+                    "completion_tokens": self.completion_tokens, "last_prompt_tokens": self.last_prompt_tokens,
+                    "last_completion_tokens": self.last_completion_tokens, "pending": self.connection is not None}
 
     def cancel_pending(self):
         with self.lock:

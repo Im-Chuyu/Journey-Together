@@ -2,10 +2,20 @@
 import json
 import os
 from pathlib import Path
+import queue
 import subprocess
 import threading
 import time
 from .paths import data_dir, model_dir
+from .diagnostics import LOG
+from .windows_audio import default_microphone_muted
+
+
+def _microphone_error(mode):
+    if default_microphone_muted():
+        LOG.info("voice_capture mode=%s status=mic_muted", mode)
+        return {"status": "error", "reason": "mic_muted",
+                "error": "Windows 已将默认麦克风静音。请解除麦克风静音后重试。"}
 
 
 class WindowsVoice:
@@ -14,6 +24,8 @@ class WindowsVoice:
         self.lock = threading.Lock()
         self.speaker = None
         self.listener = None
+        self.listener_mode = None
+        self.on_capture_ready = None
         self.suppress_until = 0
         self.closed = False
         self.children = set()
@@ -36,13 +48,17 @@ class WindowsVoice:
         return command
 
     def _listener_control(self, command):
-        if self.preferences.get("asr_backend") == "whisper" and self.listener is not None and self.listener.stdin:
+        if (self.listener_mode == "continuous" and self.preferences.get("asr_backend") == "whisper"
+                and self.listener is not None and self.listener.stdin):
             try:
                 self.listener.stdin.write((command + "\n").encode()); self.listener.stdin.flush()
             except (OSError, ValueError):
                 pass
 
     def listen_held(self, released):
+        error = _microphone_error("hold")
+        if error is not None:
+            return error
         command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
                    str(Path(__file__).with_name("speech.ps1")), "-Mode", "hold", "-Language", self.language, "-Seconds", "20"]
         child = None
@@ -50,21 +66,62 @@ class WindowsVoice:
             command = self._recognition_command("hold") or command
             with self.lock:
                 if self.closed: return {"status": "error", "error": "语音模块已关闭"}
-                child = subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                child = subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                                          creationflags=subprocess.CREATE_NO_WINDOW)
                 self.listener=child; self.children.add(child)
-            deadline=time.monotonic()+20
-            while not released.wait(.05):
-                if self.closed or child.poll() is not None or time.monotonic()>=deadline: break
-            try: child.stdin.write(b"finish\n"); child.stdin.flush()
-            except (OSError,ValueError): pass
-            output,_=child.communicate(timeout=90)
-            lines=output.decode("utf-8-sig","replace").strip().splitlines()
-            return json.loads(lines[-1]) if lines else {"status":"no_speech","text":""}
-        except (OSError,ValueError,subprocess.TimeoutExpired) as error:
-            if child is not None and child.poll() is None: child.kill();child.communicate()
+            records = queue.Queue()
+
+            def collect():
+                try:
+                    for line in child.stdout:
+                        records.put(line)
+                except (OSError, ValueError):
+                    pass
+                finally:
+                    records.put(None)
+
+            threading.Thread(target=collect, daemon=True).start()
+            deadline = time.monotonic() + 20
+            finish_sent = ready = released_before_ready = False
+            result = None
+            while not self.closed and time.monotonic() < deadline + 90:
+                if not finish_sent and (released.is_set() or time.monotonic() >= deadline):
+                    released_before_ready = not ready
+                    finish_sent = True
+                    try:
+                        child.stdin.write(b"finish\n")
+                        child.stdin.flush()
+                    except (OSError, ValueError):
+                        pass
+                try:
+                    line = records.get(timeout=.05)
+                except queue.Empty:
+                    continue
+                if line is None:
+                    break
+                record = json.loads(line.decode("utf-8-sig"))
+                if record.get("status") == "listening":
+                    ready = True
+                    if not finish_sent and self.on_capture_ready is not None:
+                        self.on_capture_ready()
+                else:
+                    result = record
+            if result is not None and result.get("status") == "no_speech" and released_before_ready:
+                result = {"status": "not_ready", "error": "麦克风尚未就绪。请按住快捷键，看到录音提示后再说话。"}
+            if result is None:
+                result = {"status": "error", "error": "录音进程未返回结果，请检查默认麦克风和语音引擎。"}
+            LOG.info("voice_capture mode=hold status=%s", result.get("status"))
+            return result
+        except (OSError, ValueError) as error:
+            LOG.warning("voice_capture mode=hold error=%s", type(error).__name__)
             return {"status":"error","error":str(error)}
         finally:
+            if child is not None:
+                if child.poll() is None:
+                    child.kill()
+                child.wait()
+                child.stdin.close()
+                child.stdout.close()
             with self.lock:
                 if self.listener is child: self.listener=None
                 self.children.discard(child)
@@ -73,6 +130,12 @@ class WindowsVoice:
         """Reuse one recognizer. Only the opt-in UI button starts microphone access."""
         if os.name != "nt":
             callback({"status": "error", "error": "持续语音需要Windows语音识别组件"})
+            return
+        if stopped.is_set() or self.closed:
+            return
+        error = _microphone_error("continuous")
+        if error is not None:
+            callback(error)
             return
         command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
                    str(Path(__file__).with_name("speech.ps1")), "-Mode", "continuous", "-Language", self.language]
@@ -85,6 +148,7 @@ class WindowsVoice:
                 child = subprocess.Popen(command, stdin=subprocess.PIPE if self.preferences.get("asr_backend") == "whisper" else subprocess.DEVNULL, stdout=subprocess.PIPE,
                                          stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
                 self.listener = child
+                self.listener_mode = "continuous"
                 self.children.add(child)
             for line in child.stdout:
                 if stopped.is_set():
@@ -92,9 +156,13 @@ class WindowsVoice:
                 result = json.loads(line.decode("utf-8-sig"))
                 with self.lock:
                     audible = self.speaker is not None or time.monotonic() < self.suppress_until
-                if not audible or result.get("status") == "error":
+                if not audible or result.get("status") in {"error", "listening"}:
                     callback(result)
+                if result.get("status") == "error":
+                    LOG.warning("voice_capture mode=continuous status=error")
+                    return
             if not stopped.is_set() and child.wait() != 0:
+                LOG.warning("voice_capture mode=continuous status=exited")
                 callback({"status": "error", "error": "持续语音进程已退出，请检查麦克风和语音语言包"})
         except (OSError, ValueError) as error:
             if not stopped.is_set():
@@ -112,6 +180,7 @@ class WindowsVoice:
             with self.lock:
                 if self.listener is child:
                     self.listener = None
+                    self.listener_mode = None
                 self.children.discard(child)
 
     def run(self, mode, text=None, wave_path=None, options=None):
@@ -122,6 +191,9 @@ class WindowsVoice:
         if wave_path is not None:
             command.extend(["-WavePath", str(wave_path)])
         if mode == "recognize":
+            error = _microphone_error(mode)
+            if error is not None:
+                return error
             try:
                 command = self._recognition_command("recognize") or command
             except ValueError as error:

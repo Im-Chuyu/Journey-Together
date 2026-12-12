@@ -366,6 +366,7 @@ class Store:
         turn_id = input_event.get("turn_id") if input_event else None
         model_turn_id = turn_id or secrets.token_hex(12)
         speaker_id = (input_event["speaker"].get("userid") if input_event else None)
+        max_rounds = getattr(self.adapter, "max_turn_rounds", None)
 
         def remember(reply, **details):
             with self.condition:
@@ -378,6 +379,8 @@ class Store:
             for iteration in count():
                 if source == "ambient" and iteration >= 4:
                     return
+                if type(max_rounds) is int and iteration >= max_rounds:
+                    raise BridgeError("这轮已达到 API 调用上限。已完成的动作会保留，可继续交代剩余事项。")
                 with self.condition:
                     if not self.connected or self.session != session or version != self.turn_version:
                         raise PlanCancelled("控制意图已改变，停止旧规划")
