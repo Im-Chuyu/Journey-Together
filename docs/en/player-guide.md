@@ -78,6 +78,12 @@ The assistant’s nearby view (附近现场) lists visible entities within 32 un
 
 In public game chat, address the companion by name. Typed or spoken input in the assistant needs no name. Public messages can cross connected shards, while giving an item, reviving someone or following a player requires the same shard. After updates, restart the assistant and re-enter the world. Browser users should also reload the extension and refresh the chat page. [Assistant reference in Chinese](../../tools/companion_bridge/README.md)
 
+### Model requests and privacy
+
+DeepSeek API mode sends requests to DeepSeek. Browser mode enters them in the paired DeepSeek or Doubao chat. Requests can contain the command, recent messages, in-game player names or identifiers, the companion’s inventory and surroundings, and results of in-game actions or storage searches. Each provider handles and retains this data under its own terms.
+
+Offline Whisper and Windows speech recognition transcribe audio on your computer. The assistant sends the transcript when you submit voice input. Keep API keys and pairing codes private, and redact them along with player identifiers and private chat before sharing logs or screenshots. [Security policy](../../SECURITY.md)
+
 ## Troubleshooting
 
 For cave-enabled worlds, compare the forest, caves and client logs. Login timeouts such as `CURL ERROR (28)` and `ValidateGameSessionTokenResponse Network Failure` point to the server's connection to Klei. For repeated `PANIC: missing required prefab` errors in a new world, try creating a separate medium-sized world with default generation settings. Include the mod version, server type, character, reproduction steps and complete Lua stack trace when [reporting a problem](https://github.com/Im-Chuyu/Journey-Together/issues).

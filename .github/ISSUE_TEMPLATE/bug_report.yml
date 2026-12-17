@@ -1,0 +1,60 @@
+name: 问题反馈 / Bug report
+description: 反馈游戏、模组兼容或助手问题 / Report a gameplay, compatibility, or assistant issue
+body:
+  - type: markdown
+    attributes:
+      value: |
+        密钥泄露、权限绕过和玩家数据问题请走[私密安全报告](https://github.com/Im-Chuyu/Journey-Together/security/advisories/new)。
+        Use [private security reporting](https://github.com/Im-Chuyu/Journey-Together/security/advisories/new) for leaked keys, permission issues, or exposed player data.
+  - type: input
+    id: version
+    attributes:
+      label: 模组版本 / Mod version
+      description: 写上模组列表显示的版本。/ Enter the version shown in the game's mod list.
+    validations:
+      required: true
+  - type: dropdown
+    id: hosting
+    attributes:
+      label: 房间类型 / Server type
+      options:
+        - 房主开房 / Hosted in game
+        - 独立服务器 / Dedicated server
+        - 不确定或仅涉及助手 / Unsure or assistant only
+  - type: dropdown
+    id: shard
+    attributes:
+      label: 发生位置 / Shard
+      options:
+        - 地表 / Forest
+        - 洞穴 / Caves
+        - 切换分片时 / While switching shards
+        - 不确定或无关 / Unsure or not applicable
+  - type: dropdown
+    id: assistant
+    attributes:
+      label: 助手模式 / Assistant mode
+      options:
+        - 未使用助手 / No assistant
+        - DeepSeek API
+        - DeepSeek 网页 / DeepSeek web
+        - 豆包网页 / Doubao web
+        - 其他或不确定 / Other or unsure
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      description: 写上玩家和伙伴角色、做了哪些操作，以及问题什么时候出现。若涉及其他模组，请注明名称。/ Include the player and companion characters, what you did, when the issue appeared, and any related mods.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 预期与实际结果 / Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或截图 / Logs or screenshots
+      description: 请提供第一条 Lua 错误和完整调用栈，或助手日志的相关几行。遮盖密钥、配对码、玩家标识和私聊。/ Include the first Lua error and stack trace or the relevant assistant log lines. Redact keys, pairing codes, player identifiers, and private chat.

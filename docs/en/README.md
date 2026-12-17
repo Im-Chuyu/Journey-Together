@@ -23,4 +23,5 @@ Subscribe on the Workshop and enable Journey Together under **Server Mods**. On 
 
 - See the [player guide](player-guide.md) for multiplayer, body swaps and character abilities.
 - With the [local assistant](player-guide.md#optional-local-assistant), you can type or speak a request like “Chop down 20 nearby trees and leave the logs on the ground.” The companion can gather and refine materials for a build. You can chat while it works. The nearby view shows what the companion could see at its last decision. The commands above work without the assistant.
-- [Report a problem](https://github.com/Im-Chuyu/Journey-Together/issues) or see how to [contribute](contributing.md).
+- [Release notes](https://github.com/Im-Chuyu/Journey-Together/releases) · [Report a bug](https://github.com/Im-Chuyu/Journey-Together/issues/new/choose) · [Contributing](contributing.md)
+- Original code and its documentation are available under the [MIT license](../../LICENSE). See [asset rights](../../ASSETS.md) for the cover, icon files, audio, and third-party material.

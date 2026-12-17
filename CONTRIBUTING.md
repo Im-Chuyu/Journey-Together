@@ -4,7 +4,9 @@
 
 ## 反馈游戏问题
 
-在 [Issues](https://github.com/Im-Chuyu/Journey-Together/issues) 说明模组版本、使用的角色、房主开房还是独立服务器，以及问题发生在地面还是洞穴。请写出从哪一步开始能看到异常、你原本期待什么。若有 Lua 报错，附上第一条错误和完整调用栈。日志可能含个人信息，贴出相关片段即可。
+请用[问题反馈表单](https://github.com/Im-Chuyu/Journey-Together/issues/new?template=bug_report.yml)填写版本、运行环境和复现步骤。若有 Lua 报错，附上第一条错误和完整调用栈。分享日志前请遮盖密钥、配对码、玩家标识和私聊。
+
+凭据泄露、权限绕过或玩家数据问题，请按[安全政策](SECURITY.md)私密报告。
 
 ## 提交翻译
 

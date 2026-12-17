@@ -4,7 +4,9 @@
 
 ## Report an issue
 
-Include the mod version, the character involved, whether the host was a player or a dedicated server, and whether you were in the forest or caves. Describe what you did, what you expected and what happened. For a Lua error, include the first error and its full stack trace. Remove personal information before sharing a log excerpt. [Issue tracker](https://github.com/Im-Chuyu/Journey-Together/issues)
+Use the [bug report form](https://github.com/Im-Chuyu/Journey-Together/issues/new?template=bug_report.yml) to share the version, environment, and steps to reproduce. For a Lua error, include the first error and its stack trace. Redact keys, pairing codes, player identifiers, and private chat before sharing a log excerpt.
+
+Report leaked credentials, permission bypasses, and player data exposure privately through the [security policy](../../SECURITY.md).
 
 ## Translate the mod
 

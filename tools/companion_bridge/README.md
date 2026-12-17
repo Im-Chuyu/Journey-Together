@@ -88,6 +88,13 @@ sh ./StartAssistantLinux.sh
 
 游戏配对及语音偏好在 `tools/companion_bridge/.local/settings.json`。下载的模型、运行库和日志也在 `.local/`。网页连接码在 Windows 当前用户的 `%LOCALAPPDATA%/JourneyTogether/companion_bridge/web-pairing.json`，其他系统使用 `~/.local/share/JourneyTogether/companion_bridge/web-pairing.json`。更新时保留这些数据。
 
+### 模型请求与隐私
+
+- **内置指令。** 关闭大模型模式时，跟随、采集、基地等游戏内置指令照常使用。
+- **模型请求。** DeepSeek API 直接接收请求。网页模式由扩展把请求填入你连接的 DeepSeek 或豆包对话。请求可能包含当前指令、近期对话、游戏中的玩家名或标识、伙伴状态和库存、周围实体以及动作回执。模型按需查箱时，查到的物品也可出现在后续回执中。远端服务按各自的条款处理和保留这些数据。
+- **语音。** 离线 Whisper 和 Windows 内置识别在本机把麦克风音频转成文字。发送给伙伴的是识别后的文字。
+- **密钥、配对与日志。** API Key 供 DeepSeek API 鉴权，文本配置保存在本机。游戏配对码、网页连接码和语音偏好也有本地文件。助手的诊断日志主要记录连接、动作结果和用量。分享截图或日志前，请遮盖密钥、配对码、玩家标识和私聊。 [安全问题报告](../../SECURITY.md)
+
 ## 接口与分发
 
 开发者可通过「动作调用」面板或 `--adapter` 接入自选模型。参数、动作回执、任务接管及跨分片边界见[接口文档](../../docs/BODY_API.md)和[适配器示例](provider.example.py)。
