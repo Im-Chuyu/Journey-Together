@@ -80,7 +80,7 @@ local function FindPot(inst, start)
     end
     local x, y, z = inst.Transform:GetWorldPosition()
     local best, distance, priority
-    for _, pot in ipairs(TheSim:FindEntities(x, y, z, M.RANGE, nil, {"INLIMBO", "burnt", "fire"})) do
+    for _, pot in ipairs(require("my_friend_discovery").Find(x, y, z, M.RANGE, nil, {"INLIMBO", "burnt", "fire"})) do
         if Accessible(inst, pot) then
             if pot._my_friend_beefalo_chef == OwnerID(inst) then return pot end
             local c, s = pot.components.container, pot.components.stewer

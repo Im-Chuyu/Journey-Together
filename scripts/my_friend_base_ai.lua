@@ -894,7 +894,7 @@ end
 local function GetGroundToolAction(inst, work_action)
     local x, y, z, range = Policy.SearchOrigin(inst, M.RESOURCE_SEARCH_RANGE)
     local best, best_distance
-    for _, item in ipairs(TheSim:FindEntities(x, y, z, range,
+    for _, item in ipairs(Discovery.Find(x, y, z, range,
         {"_inventoryitem"}, CANT_TAGS)) do
         if InventoryAI.IsUsableTool(inst, item, work_action)
             and CanPickUp(inst, item, true)
@@ -1100,7 +1100,7 @@ local function EnsureRecipe(inst, recipe_name, point, depth, wanted_count, allow
             local chests = FindOwnedChests(inst)
             if HasLeader(inst) then
                 local x, y, z, range = Policy.SearchOrigin(inst, 20)
-                chests = TheSim:FindEntities(x, y, z, range, {"chest"}, {"INLIMBO", "burnt"})
+                chests = Discovery.Find(x, y, z, range, {"chest"}, {"INLIMBO", "burnt"})
             end
             for _, chest in ipairs(chests) do
                 local container = chest.components.container
@@ -1141,7 +1141,7 @@ local function EnsureRecipe(inst, recipe_name, point, depth, wanted_count, allow
     end
     local base = inst._my_friend_base
     if base ~= nil and base.cache_x ~= nil then
-        for _, item in ipairs(TheSim:FindEntities(base.cache_x, 0, base.cache_z,
+        for _, item in ipairs(Discovery.Find(base.cache_x, 0, base.cache_z,
             3, {"_inventoryitem"}, CANT_TAGS)) do
             if allow_gather ~= false and ingredient_needs[item.prefab] ~= nil and CanPickUp(inst, item, true)
                 and Policy.InRange(inst, item) and not IsBlocked(inst, item) then
@@ -1189,7 +1189,7 @@ local function FindChestItems(inst, needs, work_action)
     local chests = FindOwnedChests(inst)
     if HasLeader(inst) then
         local x, y, z, range = Policy.SearchOrigin(inst, 20)
-        chests = TheSim:FindEntities(x, y, z, range, {"chest"}, {"INLIMBO", "burnt"})
+        chests = Discovery.Find(x, y, z, range, {"chest"}, {"INLIMBO", "burnt"})
     end
     for _, chest in ipairs(chests) do
         local container = chest.components.container
@@ -1664,7 +1664,7 @@ local function FindGatherTarget(inst, needs, excluded_work_action)
     local x, y, z, range = Policy.SearchOrigin(inst, M.RESOURCE_SEARCH_RANGE)
     local best, best_action, best_score
     local can_work = M.CanUseHandToolInCurrentLight(inst)
-    local entities = TheSim:FindEntities(x, y, z, range,
+    local entities = Discovery.Find(x, y, z, range,
         nil, CANT_TAGS,
         { "_inventoryitem", "pickable", "tree", "boulder", "MINE_workable",
             "DIG_workable" })
@@ -1853,7 +1853,7 @@ local function GetLocalOpportunityAction(inst, needs, stable_only)
     local x, y, z = inst.Transform:GetWorldPosition()
     local best, best_action, best_tool, best_kind, best_score
 
-    for _, entity in ipairs(TheSim:FindEntities(x, y, z,
+    for _, entity in ipairs(Discovery.Find(x, y, z,
         M.LOCAL_OPPORTUNITY_RANGE, nil, CANT_TAGS, OPPORTUNITY_TAGS)) do
         if entity ~= inst and not IsBlocked(inst, entity) then
             if IsResourceUnsafe(inst, entity) then
@@ -2020,7 +2020,7 @@ local function GetPlannedOpportunityAction(inst, requested)
     local free_slots = GetFreeSlots(inst)
     if urgent or free_slots <= 4 or hunger == nil or hunger:GetPercent() < .5 then return end
     local x, y, z = inst.Transform:GetWorldPosition()
-    local entities = TheSim:FindEntities(x, y, z, 8, nil, CANT_TAGS,
+    local entities = Discovery.Find(x, y, z, 8, nil, CANT_TAGS,
         {"_inventoryitem", "pickable"})
     local density = {}
     for _, entity in ipairs(entities) do
@@ -2283,7 +2283,7 @@ local function GetNearbyMineAction(inst)
     if pickaxe == nil and not can_craft then return end
     local x, y, z = inst.Transform:GetWorldPosition()
     local best, distance
-    for _, entity in ipairs(TheSim:FindEntities(x, y, z, 8, {"MINE_workable"}, CANT_TAGS)) do
+    for _, entity in ipairs(Discovery.Find(x, y, z, 8, {"MINE_workable"}, CANT_TAGS)) do
         local workable = entity.components.workable
         if workable ~= nil and workable:CanBeWorked()
             and workable:GetWorkAction() == ACTIONS.MINE
@@ -2374,8 +2374,8 @@ local function GetProtectedCounts(inst)
             end
         end
     end
-    if Reserves.IsLateWorld() then
-        local keep = Reserves.MinimumKeep()
+    if Reserves.IsLateWorld() or Home.NoConstruction(inst) or HasLeader(inst) then
+        local keep = Reserves.FollowingKeep()
         -- Actual jobs may reserve their ingredients, but there is no generic
         -- rock/gold/log stock to replenish after day 150.
         local command = inst._my_friend_command
@@ -2441,6 +2441,8 @@ local function GetProtectedCounts(inst)
     end
     return ProtectRecovery(targets)
 end
+
+M.GetProtectedCounts = GetProtectedCounts
 
 local function GridPoint(base, index)
     local x, z = M.GetGridCoordinates(index)
@@ -2725,7 +2727,7 @@ local function GetNearbyTransplantAction(inst)
     if shovel == nil then return end
     local x, y, z = inst.Transform:GetWorldPosition()
     local best, best_distance
-    for _, entity in ipairs(TheSim:FindEntities(x, y, z, 8, {"DIG_workable"}, CANT_TAGS)) do
+    for _, entity in ipairs(Discovery.Find(x, y, z, 8, {"DIG_workable"}, CANT_TAGS)) do
         local wanted = entity.prefab == "grass" and grass + (state.planted_grass or 0) < M.TRANSPLANT_TARGET
             or entity.prefab == "sapling" and sapling + (state.planted_sapling or 0) < M.TRANSPLANT_TARGET
         local workable = entity.components.workable
@@ -3431,7 +3433,7 @@ local function GetWorkCleanupAction(inst)
     local protected = GetProtectedCounts(inst)
     local early_build = not HasLeader(inst) and not M.IsComplete(inst)
         and (FindStructure(inst, "researchlab") == nil or Backpacks.NeedsCraftedBackpack(inst))
-    for _, item in ipairs(TheSim:FindEntities(cleanup.x, 0, cleanup.z,
+    for _, item in ipairs(Discovery.Find(cleanup.x, 0, cleanup.z,
         M.MINE_LOOT_RADIUS, { "_inventoryitem" }, CANT_TAGS)) do
         local accepted = cleanup.forest_clear or M.IsCleanupLoot(cleanup.prefabs, item.prefab)
         if early_build and protected[item.prefab] == nil
@@ -3872,7 +3874,7 @@ function M.GetCommandAction(inst)
     local origin = id == "chop" and command.origin or leader:GetPosition()
     local x, y, z = origin:Get()
     local radius = id == "chop" and 16 or 32
-    local entities = TheSim:FindEntities(x, y, z, radius, nil,
+    local entities = Discovery.Find(x, y, z, radius, nil,
         CANT_TAGS, {"_inventoryitem", "pickable", "tree", "boulder", "MINE_workable", "CHOP_workable"})
     local best, kind, tool, distance
     local function consider(entity, action, required, candidate_tool)

@@ -15,6 +15,8 @@
 
 | 接口 | 参数示例 | 结果与范围 |
 | --- | --- | --- |
+| `make` | `{"recipe":"researchlab2","include_storage":true,"allow_stow":true}` | 直接取料、加工并制作或建造。建筑默认选附近合法位置，传 position 后严格使用该点。两项开关默认关闭 |
+| `collect_materials` | `{"kind":"cook","query":"meatballs","include_storage":true}` | 单独执行一次配方取料。kind 可用 craft 或 cook。默认只用随身物品和地面物资。返回实际步骤及 materials.missing，制作、消耗和交付由后续动作决定 |
 | `query_recipe` | `{"query":"科学机器","kind":"craft","count":1}` | 实时材料代码/数量/缺额/科技；料理kind=cook时给出验证过的组合与来源 |
 | `get_capabilities` | `{}` | 当前角色、物品动作、实际装备槽及已有角色脚本目录 |
 | `character_skill` | `{"ability":"read_book","recipe":"book_rain"}` | 只接受role.actions，调用原专属脚本；调味food/spice用物品句柄 |
@@ -22,6 +24,7 @@
 | `observe` | `{"scope":"structures","filter":"researchlab3","radius":32}` | 地面资源、建筑、容器、生物、玩家或库存；范围最大 32，每次最多 40 个目标，容器内容共最多 64 条 |
 | `move_to` | `{"destination":"base"}`、`{"target":"e1"}` 或 `{"position":{"x":10,"z":20}}` | 同分片长途赶路。也支持 `speaker`、`shore` 和用船句柄上船，回报实际位置及船/陆地状态 |
 | `pickup` | `{"target":"e2","count":2,"container":"e4"}` | 地面拾取或从有权访问的容器取出。共享箱用实体箱句柄，箱内省略数量只取一件。地面背包自动穿戴并回报被替换的旧包 |
+| `move_items` | `{"mode":"collect","prefab":"log","count":20}` 或 `{"mode":"deliver","prefab":"log","count":20,"destination":"e7"}` | 按确切种类跨堆搬运 1 至 40 件普通可堆叠物。collect 从同平台地面取物，半径默认 32。deliver 从随身库存交给指定活人或可访问的容器。count 是实际件数，targets 是堆数，remaining 是缺额 |
 | `pickup_many` | `{"filter":"livinglog","radius":20}` 或 `{"targets":["e2","e3"]}` | 单次扫描附近地面后连续拾取，每堆默认整堆；最多100目标，最后一次汇总数量、失败及跳过项，不逐件请求模型 |
 | `drop` | `{"item":"e3","count":1}` | 使用原版库存接口放下实际数量 |
 | `transfer` | `{"item":"e3","destination":"e4","count":2}` | 转入可访问容器或活着的在线玩家库存，返回实际移动数量 |
@@ -29,7 +32,7 @@
 | `unequip` | `{"slot":"hands"}` | 槽位取观察slot或能力目录，支持额外槽，尊重锁定装备规则 |
 | `craft` | `{"recipe":"spear","count":1}` 或 `{"recipe":"treasurechest","mode":"prepare","station":"e5"}` | 按当前配方用随身材料，缺科技时靠近匹配站。建筑支持预制作和独立落地 |
 | `work` | `{"target":"e6","action":"CHOP","amount":3}` | CHOP/MINE/DIG/HAMMER/PICK/HARVEST；自动装备已携带的合适工具；`amount` 是工作动作次数，不是假定掉落数量 |
-| `work_many` | `{"action":"PICK","filter":"grass","radius":20}` | 与pickup_many相同的targets/filter/radius选择；每株采一次，砍/挖/敲/采矿完成当前资源后再换目标。缺工具停止并回报，地面掉落物另用pickup_many |
+| `work_many` | `{"action":"PICK","filter":"grass","radius":20}` | 与pickup_many相同的targets/filter/radius选择；每株采一次，砍/挖/敲/采矿完成当前资源后再换目标。HAMMER 仅接受明确的 targets，单个目标用 work。缺工具停止并回报。drops 按品种列出本批仍可捡的掉落句柄，最多追踪 100 条，超出用 drops_limited 标记。用 pickup_many 指定 targets，picked 返回按品种统计的实际件数 |
 | `eat` | `{"item":"e7"}` | 吃一份随身食物，保留角色饮食、禁食及致死保护，返回真实三维变化 |
 | `cook` | `{"recipe":"frogglebunwich","station":"e8"}` | 在指定空锅用随身食材制作并收取一份指定料理；缺材料、锅忙、科技/角色不适用等返回原因。两份可组合调用两次 |
 | `use_item` | `{"item":"e9","target":"e10","action":"HEAL"}` | 可调用这些物品组件动作及 `query_actions` 查到的原生动作，例如 HEAL、SEW、READ。READ 需要原版 reader 能力 |
@@ -76,7 +79,7 @@ requested:true只表示已安排原版操作，通常1秒后执行，不代表�
 
 ## 配方、连续任务与现有角色脚本
 
-制作前用`query_recipe`查当前游戏数据：支持配方代码/本地化名称，返回成品代码、每次用量、总用量、已持有/缺少数量、科技和角色消耗。制作失败也附带这些数据；不再依靠模型背配方。料理查询用`kind:cook`，复用原有配方规划器，在随身和20单位可访问物资中找有效四格组合，返回真实拾取句柄；没有有效组合会如实说明，协程搜索未完成时返回pending。
+制作前用`query_recipe`查当前游戏数据：支持配方代码/本地化名称，返回成品代码、每次用量、总用量、已持有/缺少数量、科技和角色消耗。制作失败也附带这些数据；不再依靠模型背配方。料理查询用 `kind=cook`，在随身物品和 32 单位内同平台的地面物资中找有效四格组合。加 `include_storage=true` 可同时查找允许取用的容器材料。锅的实际操作范围仍是 20 单位，`within_cooking_range=false` 时需先靠近。配方搜索仍在进行时返回 `pending`。
 
 `cook`包含等待和取成品；锅烹饪/待取时关闭容器是原版正常状态。`harvest`可单独取现成料理或恢复上次中断的取菜，结果含成品items句柄，再用transfer交给owner.handle。容器权限、平台和距离仍检查，未放宽普通箱子的关闭限制。
 
@@ -146,6 +149,8 @@ python -B -m tools.companion_bridge --adapter "D:\自己的配置\my_model.py"
 
 ## 原生右键与道具组合能力
 
+耕地机等按地皮部署的道具会给出 `deploy_action="DEPLOY_TILEARRIVE"`，调用 `perform_action` 时将它填入 `action`，同时传 `mode="POINT"`、`item` 和 `position`。普通 `DEPLOY` 请求只有在原生动作列表确实提供地皮部署时才会自动适配。请求动作不可用时，准备阶段的失败回执会列出该组合实际可用的 `actions`。
+
 先observe取得实体/道具句柄，再query_actions查询当前真实动作，最后perform_action执行同一组action/mode/目标。模式包含INVENTORY（身上物品/装备自身使用）、USEITEM（物品给予或使用于实体）、EQUIPPED（手部装备指向实体）、POINT（指向坐标）及SCENE（右键建筑）。right默认true，可设false查询原版左键动作。支持原版及已注册模组组件动作，不是任意Lua执行器；原动作的角色、冷却、消耗、目标及PVP条件继续有效。多选法术菜单等特殊UI仍取决于该道具是否提供可执行动作。
 
 传送魔杖可查询并执行CASTSPELL，橙色法杖可执行POINT/BLINK；接口沿用原玩家自动装备和原生施法距离，不先走进目的地。唱片插留声机是USEITEM/GIVE，transfer到这种收礼建筑也会走原版给予，不能绕成直接塞库存。已有use_item和interact兼容查询到的新动作。
@@ -208,7 +213,11 @@ execute_sequence(steps)一次连续执行至多64个展开步骤，步骤包含i
 
 唤星的查询及执行前使用`Survival.IsFireClearPoint`，与营火共享FIRE_CLEARANCE和可燃/建筑/树木等阻挡条件，保留营火自身的原生地面放置校验。PVP限制不放宽。序列只读成功回执的错误query_failed已修复。
 
-模型协议正文去重，7603→4158字符（约减45%），保留角色/名字、权限、跨分片、生存、世界操作两轮原因审查、数量与效果校验等约束，参数以Schema为准。补简称语义匹配、完整依赖规划、分类比例布局、原生动作组合、部分成功恢复。历史speaker只保留身份字段，当前发言者为助手拥有者时用当前游戏快照更新其状态，避免旧输入坐标覆盖新坐标；JSON去除多余空格。仍不能保证未知材料、目标和分支条件在一次调用里完成，应先用批量查询，再执行最长已确定计划，减少工具往返而非要求玩家反复发令。
+制作和建造优先使用 `make`，只需取料或准备料理时用 `collect_materials` 取料，`count` 指制作次数或锅数。游戏读取当前配方、随身库存和现场来源，只按缺额拿取。只有 `include_storage=true` 才查可访问容器。玩家指定某个箱子或某一件物品时应改用 `pickup`。回执的 `steps` 是实际步骤，`materials.mix` 是选定的四格配料，`materials.missing` 是本次取料后仍缺的数量。无合适配料时会返回原因。拿到部分材料后中断时保留进度。
+
+单次 `make` 只处理一个目标配方。普通物品可指定制作次数，建筑每次一座。材料不足时先核对现有成品和中间品，再按实际配方计算木板、石砖、绳子、莎草纸和电子元件所需的原料。科技、权限、放置和库存仍由游戏检查。缺料看 `missing`，执行中断看 `steps` 和 `failed_step`，已经完成的动作不会自动回滚。指定单个箱子取料或精确布局仍用单项工具。
+
+模型发来的组合动作如果包含可以独立完成的取料前段，助手会先提交这一段。回执的 `stage_boundary.deferred` 列出还没执行的步骤。模型根据最新状态决定下一阶段，助手不会自动重放余下动作。需要跨步骤引用结果或使用重复模板时保留完整序列。直接在助手窗口手动调用的序列照原样提交。
 
 
 ### 制作条件与结果字段
@@ -226,9 +235,12 @@ craft原生条件失败时返回同口径材料/科技状态，stage=craft_block
 
 ### 说话与任务结束
 
+模型接单、插话和最终台词统一限制在 180 个字符和 600 个 UTF-8 字节以内，两者取先达到的限制。超长台词优先保留完整句子，助手不会为此重放游戏动作。玩家输入同步到游戏公屏的上限另为 150 个字符。
+
+
 模型仅返回text或选择say均视为本轮最终对话。助手把say归一为一次说话并结束，不再将说话回执交给模型开启下一轮；同时出现text与say时采用arguments.text，只发送一次，保留speak开关。行动前说明应随text+身体skill一起提交，不能单独say作为下一步行动前的等待点。该规则在助手端统一执行，适用于所有适配器。
 
-正常的accepted/running/completed及speech状态通知仍保留。附件记录中的异常是换装完成后模型不断生成新的say请求，而非同一网络回执重发。补丁仅修改助手及模型协议，重启助手后生效；未修改游戏Lua动作、取消/抢占或库存权限。定向回归覆盖说话单独返回、text+say去重、speak=false及动作完成后终止。
+每条委托最多播报一次接单话，后续查询和动作保持安静，最后再说结果。API 工具调用只从 `_text` 读取接单话。`tool_guidance` 根据回执提醒模型核对剩余数量、重新选择物品或停止重复查询。
 
 自动闲聊提示修正：ambient明确表示系统邀请伙伴根据当前snapshot中的身体状态、世界昼夜/季节/天气、附近环境、称谓关系与近期对话主动说一句短话，不要求玩家先发问；无可靠内容或会重复打扰时仍可静默，禁止查询/工作/续旧任务。空的ambient回复不写入历史，构造提示词时也过滤旧空回复，避免挤出真实对话或形成连续静默的示范。诊断新增ambient_started与ambient_finished(outcome=spoken/silent)，不记录聊天正文。原60～120秒触发、玩家消息后60秒冷却、忙碌/危险/网页断开门槛不变。重启助手后完整生效。
 
@@ -277,11 +289,11 @@ craft原生条件失败时返回同口径材料/科技状态，stage=craft_block
 
 桌面助手默认 `provider=auto`，读取根目录 `AssistantAPI.json`，有 Key 使用 DeepSeek API，无 Key 使用网页。Linux 专服脚本的 `auto` 选择 DeepSeek API，`provider` 或命令行可显式选择模式。配置可填写六位 `pair_code`，留空沿用 `.local/settings.json`。支持 `--config` 和 `MY_FRIEND_ASSISTANT_CONFIG` 指定文件位置。API Key 由助手通过 HTTPS Authorization 发往 api.deepseek.com，不进入游戏 RPC、日志或网页扩展。发布导出使用代码默认值生成空配置。
 
-API 每轮从当前允许的工具里选一个调用。多步操作可用 `execute_sequence`。助手先按 Schema 检查参数，交给游戏前再走权限和状态校验。顶层 `_text` 是行动前的台词，`_plan` 是任务笔记。游戏回执用 `tool_call_id` 匹配调用。在同一段工具对话里保留模型的 `reasoning_content`。上下文过长时，助手用原要求、当前快照和执行摘要接续。
+助手每次请求 `/chat/completions` 都会带上公共说明、当前允许的工具和本轮上下文。相同前缀可能命中服务端缓存。模型可并列发起最多 8 个独立只读调用，助手合并成一次 `query_batch`，再按各自的调用编号返回结果。身体动作每轮只选一个工具，多步操作交给 `execute_sequence` 在游戏里按序执行。顶层 `_text` 是行动前的台词，`_plan` 是任务笔记。下一次请求用 `tool_call_id` 对应游戏回执，并带上快照变化和同一段工具对话的 `reasoning_content`。对话过长时用原要求、当前快照、任务笔记和执行摘要接续。
 
-参数有误时，助手把字段位置和错误类别发回模型，允许纠正一次。日志也记录这两项，便于查错。输出被截断或调用了未授权的工具时，本次动作会被拒绝。网络结果不明时不会自动重发。
+助手会在执行前检查 `query_batch` 和 `execute_sequence` 各子步骤的参数，包括循环模板。参数错误会标出字段位置，让模型纠正一次。引用的实际值、实体状态和权限由游戏在执行时核对。输出被截断或模型调用了未授权的工具时，本次动作会被拒绝。网络结果不明时不会自动重发。
 
-助手界面同时显示最近一次请求和启动以来的累计 token。在 `bridge.log` 里可以查每次请求的输入、输出和缓存用量，参数纠错也计入。API 主动闲聊默认关闭。
+助手界面显示最近请求的输入、输出、服务端报告的缓存命中量，以及启动以来的累计 token。命中量已包含在输入中。`bridge.log` 记录每次请求的用量和成功决策的耗时，参数纠错也计入用量。API 主动闲聊默认关闭。
 
 ## 扫描分页、基地与所在区域
 
@@ -291,7 +303,13 @@ API 每轮从当前允许的工具里选一个调用。多步操作可用 `execu
 
 批查预算总计约 18 KB，独立 observe 也按 18 KB 裁剪。超预算时先精简详情，再缩减箱内物品并更新 `contents_next_offset`，优先保留容器身份和位置。仍放不下时缩短实体页并更新 `next_offset`。`details_limited/contents_limited/truncated/limited` 表示数据不完整。同一批请求的同半径实体查询与配方查询共享一次实时发现。配方查询先找缺额相关物资，再限制对外返回数量，普通展示页不会挡住后面的相关物资。
 
-游戏会在首次连接后提供环境摘要，并定期刷新。每类最多收录 12 个对象。API 请求会再缩到每类 4 个，保留名称、位置、距离和句柄等信息。查其余对象或箱内物品时，用 `observe`。伙伴离扫描中心超过 4 单位或摘要满 90 秒时，快照会省略这份摘要。游戏执行动作前会重新检查句柄、位置和权限。
+游戏在收到玩家消息和结束顶层动作时刷新 `snapshot.environment`。它覆盖 32 单位内的可见实体，排除特效、隐藏实体和已有归属的物品。每个实体只归入一个类别。`total` 是总数，`resources` 另列同平台可砍的树、矿物和可采摘植物的统计。可见物品保留各自的句柄、坐标、数量、耐久和适用属性。若模组实体无法返回某项详情，仍保留句柄和位置，用 `details_limited` 标记。
+
+同类实体的公共字段放在 `shared`，每个实例在 `rows` 中占一行，按 `columns` 读取各列。单个对象直接使用原字段。游戏到助手的大包可以拆分发送，完整重组后才交给模型。显式查询的结果仍按游戏侧分页，助手保留本页每一条记录和后续页的位置。
+
+箱子、冰箱、盐盒等在现场只展示外部信息。找料理材料可以先查 `{"kind":"cook","query":"meatballs"}`。如果随身和地面物资不够，再查 `{"kind":"cook","query":"meatballs","include_storage":true}`，返回配方所需物资的来源，`storage_checked` 标明是否纳入容器。制作查询也支持该开关。需要查看具体内容时用 `observe` 的 `contents=true`，仍受距离和权限限制。
+
+较长的序列回执优先保留末尾步骤，较早的动作见 `execution.completed_actions`，中断批次的实际进度见 `execution.partial_batches`。同一批次在回执和摘要中只计一次。
 
 常规snapshot新增 `base/home/location`，API和网页均传递。`base.known=true`时给出source（manual/automatic）、position、radius、distance、at_base、return_distance、phase、complete；at_base按现有基地设施范围判断（手动基地32，自动基地34），与自主返家距离（手动30、自动12）区分。known=false仅表示当前分片无可用基地记录，不证明位于野外。home公布驻留mode/范围/距离，hold或roam不能当作玩家指定基地。不执行EnsureBase、创建地点或扫描整座基地。
 
@@ -313,7 +331,9 @@ API 每轮从当前允许的工具里选一个调用。多步操作可用 `execu
 
 移植普通草可一次提交：`work(DIG,drop_prefab=dug_grass)` → `pickup(target=$dig.drop.handle,count=1)` → `query_sites(item=$take.items.1.handle,position=指定点,exact=true)` → `perform_action(DEPLOY,POINT,item=$take.items.1.handle,position=$site.sites.1.position)`。步骤 ID 依次为 `dig/take/site/plant`。没有合法位点或取放数量不足会停在相应步骤，回传已完成项和实际缺额；下一轮只处理未完成部分。仍保留权限、工具、生存和 busy 边界。
 
-`observe(action="CHOP",target_type="tree")` 在分页之前筛选可砍的树；其他劳动可用 `MINE/DIG/HAMMER/PICK/HARVEST`，`target_type` 当前只支持 `tree`。实体补充 `distance/work_left/tree`，物品工具补充原生 `tool_actions`。寻找资源应使用实时定向观察，20 单位、每类 12 条的环境摘要不证明附近没有树。只要求砍两棵树且工具齐备时，可以直接 `work_many(action="CHOP",target_type="tree",count=2)`，默认在 32 单位内按距离选目标，完成两棵即停止，失败回传 `requested/targets/remaining`。省略 `count` 保留原尽力处理已发现目标的语义；不自动拾取掉落。
+工具齐备时，砍 20 棵树直接用 `work_many(action="CHOP",target_type="tree",count=20)`。按数量工作时默认在起点 32 单位内找目标，按当前位置就近访问。自动选树时，失效目标可以从本批候选中补足。尚未动斧就遇到目标丢失、不可砍或无法到达等失败，最多跳过三次。显式指定 `targets` 时只处理列表中的实体。缺工具、危险和玩家接管仍会停止工作。
+
+`count` 可填 1 至 40，省略时尽力处理本批找到的全部目标。回执中的 `requested/targets/remaining` 分别是要求数、完成数和剩余数。`work_units` 是动作次数。砍完 7 棵后斧头坏了，补好工具只需再砍 13 棵。地面掉落物另行拾取。指定区域或品种时可先用 `observe(action="CHOP",target_type="tree")` 在分页前筛选，其他劳动支持 `MINE/DIG/HAMMER/PICK/HARVEST`，杂草筛选用 `target_type="weed"`。
 
 `query_sites(exact=true,position=…)` 只检查指定点，地皮部署物仍按原生地块中心吸附；省略 `exact` 时会先检查指定中心，再搜索周围候选。`requested_site` 提供 `valid/reason`、地皮 `tile`、`surface/passable/plantable`（原版接口可用时）、`ground_target_blocked`、原生最小间距，以及最近四个 `nearby_obstacles` 的位置、距离、部署间距和物理半径。`obstacles_matched/obstacles_limited/obstacles_radius` 说明上下文边界；附近对象不一定是真正阻挡物，最终结论仍来自原版建筑/部署检查。执行前再次检查，`placement_blocked` 回执附现场信息；已拾取物和已预制作建筑保留供恢复。
 

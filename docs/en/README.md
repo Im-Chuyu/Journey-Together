@@ -4,7 +4,7 @@
 
 <img src="../../friends.jpg" width="176" alt="Journey Together cover">
 
-Journey Together adds a companion to **Don't Starve Together**. Look for Wendy near the Florid Postern when you first join. She can travel with you, help chop or plant trees, and look after herself at camp. You can also open her panel and play a board game together.
+Journey Together adds a companion to **Don't Starve Together**. Look for Wendy near the Florid Postern when you first join. She can travel with you, help chop or plant trees, and put spare supplies away in chests while you’re away from camp. You can also open her panel and play a board game together.
 
 ## Installation
 
@@ -22,5 +22,5 @@ Subscribe on the Workshop and enable Journey Together under **Server Mods**. On 
 ## More help
 
 - See the [player guide](player-guide.md) for multiplayer, body swaps and character abilities.
-- For voice input or model-assisted conversation, see [local assistant setup](player-guide.md#optional-local-assistant). The commands above work in game.
+- With the [local assistant](player-guide.md#optional-local-assistant), you can type or speak a request like “Chop down 20 nearby trees and leave the logs on the ground.” The companion can gather and refine materials for a build. You can chat while it works. The nearby view shows what the companion could see at its last decision. The commands above work without the assistant.
 - [Report a problem](https://github.com/Im-Chuyu/Journey-Together/issues) or see how to [contribute](contributing.md).

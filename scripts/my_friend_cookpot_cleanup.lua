@@ -59,7 +59,7 @@ function M.GetDeliveryAction(inst, guard)
     end
     local x, y, z = cargo.pot.Transform:GetWorldPosition()
     local destination, distance
-    for _, target in ipairs(TheSim:FindEntities(x, y, z, Pot.RANGE, nil, {"INLIMBO", "fire", "burnt"})) do
+    for _, target in ipairs(require("my_friend_discovery").Find(x, y, z, Pot.RANGE, nil, {"INLIMBO", "fire", "burnt"})) do
         if CanStore(inst, target, item, cargo.pot) then
             local d = inst:GetDistanceSqToInst(target)
             if distance == nil or d < distance then destination, distance = target, d end

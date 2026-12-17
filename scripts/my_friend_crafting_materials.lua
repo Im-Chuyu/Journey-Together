@@ -59,7 +59,7 @@ function M.Snapshot(inst, area)
         end
     else
         local x, y, z = inst.Transform:GetWorldPosition()
-        sources = TheSim:FindEntities(x, y, z, RANGE, nil, {"INLIMBO", "burnt", "fire"})
+        sources = require("my_friend_discovery").Find(x, y, z, RANGE, nil, {"INLIMBO", "burnt", "fire"})
     end
     table.sort(sources, function(a, b) return inst:GetDistanceSqToInst(a) < inst:GetDistanceSqToInst(b) end)
     for _, source in ipairs(sources) do

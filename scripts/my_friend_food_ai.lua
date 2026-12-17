@@ -263,7 +263,7 @@ local function FindSugar(inst)
     if carried ~= nil then return carried, inst end
     if TheSim == nil or inst.Transform == nil then return end
     local x, y, z = inst.Transform:GetWorldPosition()
-    for _, entity in ipairs(TheSim:FindEntities(x, y, z, 20, nil,
+    for _, entity in ipairs(require("my_friend_discovery").Find(x, y, z, 20, nil,
         {"INLIMBO", "burnt", "fire"})) do
         local inventoryitem = entity.components ~= nil and entity.components.inventoryitem or nil
         if CanEatSugar(inst, entity) and inventoryitem.owner == nil and inventoryitem.canbepickedup

@@ -1,3 +1,4 @@
+local Discovery = require("my_friend_discovery")
 local Home = require("my_friend_home")
 local M = {RECHECK_RANGE = 3, NEARBY_RANGE = 20, TRAVEL_MARGIN = 8}
 
@@ -76,7 +77,7 @@ function M.Scan(inst)
     if base == nil then return end
     -- Explicit discovery only. A read request may refresh the base once if
     -- remembered shelves do not provide its book; idle/store never scan.
-    Observe(inst, base, TheSim:FindEntities(base.x, 0, base.z, Home.Radius(inst),
+    Observe(inst, base, Discovery.Find(base.x, 0, base.z, Home.Radius(inst),
         {"structure"}, {"INLIMBO", "burnt", "fire"}))
 end
 
@@ -94,7 +95,7 @@ function M.ScanNearby(inst, command)
     local point = inst:GetPosition()
     command.book_search_origin = Vector3(point.x, 0, point.z)
     command.bookstations_nearby = {}
-    local stations = TheSim:FindEntities(point.x, 0, point.z, M.NEARBY_RANGE,
+    local stations = Discovery.Find(point.x, 0, point.z, M.NEARBY_RANGE,
         {"structure"}, {"INLIMBO", "burnt", "fire"})
     for _, station in ipairs(stations) do
         if IsStation(station) then
@@ -230,7 +231,7 @@ function M.GetVisitAction(inst, command)
         local record = (inst._my_friend_bookstations or {})[closest.key]
         if record == nil or base == nil then return end
         inst._my_friend_bookstations[closest.key] = nil
-        for _, station in ipairs(TheSim:FindEntities(record.x, 0, record.z, M.RECHECK_RANGE,
+        for _, station in ipairs(Discovery.Find(record.x, 0, record.z, M.RECHECK_RANGE,
             {"structure"}, {"INLIMBO", "burnt", "fire"})) do
             if IsStation(station) and Key(station:GetPosition()) == closest.key then
                 record.entity = station

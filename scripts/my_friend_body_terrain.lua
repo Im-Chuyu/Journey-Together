@@ -116,7 +116,7 @@ function M.Farm(inst, state, args)
     local limited = offset + #tiles < #candidates
     if #tiles > 0 then
         local Observation = require("my_friend_body_observation")
-        local entities = TheSim:FindEntities(origin.x, 0, origin.z, radius + (TILE_SCALE or 4) * math.sqrt(2),
+        local entities = require("my_friend_discovery").Find(origin.x, 0, origin.z, radius + (TILE_SCALE or 4) * math.sqrt(2),
             nil, {"INLIMBO", "FX"}, {"soil", "weed"})
         table.sort(entities, function(a, b)
             local p, q = a:GetPosition(), b:GetPosition()

@@ -53,7 +53,7 @@ end
 
 local function Entities(tile)
     local entities = {}
-    for _, entity in ipairs(TheSim:FindEntities(tile.x, 0, tile.z, 3, nil, EXCLUDE)) do
+    for _, entity in ipairs(require("my_friend_discovery").Find(tile.x, 0, tile.z, 3, nil, EXCLUDE)) do
         local x, _, z = entity.Transform:GetWorldPosition()
         local tx, tz = TheWorld.Map:GetTileCoordsAtPoint(x, 0, z)
         if tx == tile.tx and tz == tile.tz then entities[#entities + 1] = entity end

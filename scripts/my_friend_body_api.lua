@@ -2,16 +2,17 @@
 local Policy = require("my_friend_policy")
 local Observation = require("my_friend_body_observation")
 local M = {}
+local Batch = require("my_friend_body_batch")
 M.NAMES = {"observe", "move_to", "pickup", "drop", "transfer", "equip", "unequip", "craft",
     "work", "eat", "cook", "use_item", "interact", "engage", "disengage", "follow", "say", "cancel", "get_action_status",
-    "save_game", "rollback_game", "pause_game", "kick_player", "ban_player", "query_recipe", "query_sites", "get_capabilities", "harvest", "character_skill", "pickup_many", "work_many", "query_actions", "perform_action", "query_batch", "execute_sequence",
+    "save_game", "rollback_game", "pause_game", "kick_player", "ban_player", "query_recipe", "query_sites", "get_capabilities", "harvest", "character_skill", "pickup_many", "work_many", "move_items", "query_actions", "perform_action", "query_batch", "execute_sequence", "collect_materials", "make",
     "dismount", "emote", "revive"}
 local KNOWN = {}; for _, name in ipairs(M.NAMES) do KNOWN[name] = true end
 local TERMINAL = {completed = true, failed = true, cancelled = true, interrupted = true}
 local session_serial = 0
 local PHYSICAL = {move_to = true, pickup = true, drop = true, transfer = true, equip = true, unequip = true,
     craft = true, work = true, eat = true, cook = true, use_item = true, interact = true, engage = true, harvest = true, character_skill = true,
-    pickup_many = true, work_many = true, perform_action = true, execute_sequence=true,
+    pickup_many = true, work_many = true, move_items = true, perform_action = true, execute_sequence=true, collect_materials=true, make=true,
     dismount = true, emote = true, revive = true}
 function M.PlanActive(inst)
     local state = inst._my_friend_body
@@ -81,6 +82,8 @@ function M.Input(inst, player, text, request_id, require_name, whisper)
     while #state.input_order > 64 do state.inputs[table.remove(state.input_order, 1)] = nil end
     local speaker = player._my_friend_remote_speaker and player.speaker or Observation.Describe(inst, state, player)
     if not player._my_friend_remote_speaker then speaker.same_shard = true end
+    -- Poll coalesces inputs and builds the snapshot once, just before sending.
+    state.environment = nil
     M.Emit(inst, {kind = "player_input", text = text, input_id = request_id, turn_id = id,
         speaker = speaker, can_work = M.Authorize(inst, player), whisper = whisper == true,
         world_control = player._my_friend_remote_speaker and player.world_control or require("my_friend_body_world").Status(player)})
@@ -114,12 +117,12 @@ function M.Finish(inst, job, status, result, reason)
             or sites.Details(inst, state, job.point, spacing, recipe)
     end
     if job.parent ~= nil then
-        if job.parent.skill=="execute_sequence"then return require("my_friend_body_composition").FinishChild(inst,job,status,result,reason)end
-        return require("my_friend_body_batch").FinishChild(inst, job, status, result, reason)
+        if job.parent.steps ~= nil then return require("my_friend_body_composition").FinishChild(inst,job,status,result,reason)end
+        return Batch.FinishChild(inst, job, status, result, reason)
     end
-    if result==nil and job.skill=="execute_sequence" and job.steps~=nil then result=require("my_friend_body_composition").Result(job)end
-    if result == nil and (job.skill == "pickup_many" or job.skill == "work_many") and job.queue ~= nil then
-        result = require("my_friend_body_batch").PartialResult(job)
+    if result==nil and job.steps~=nil then result=require("my_friend_body_composition").Result(job)end
+    if result == nil and Batch.SKILLS[job.skill] and job.queue ~= nil then
+        result = Batch.PartialResult(job)
     end
     local cleanup = job.cleanup; job.cleanup = nil
     if cleanup ~= nil then cleanup() end
@@ -127,6 +130,8 @@ function M.Finish(inst, job, status, result, reason)
     job.finished = GetTime()
     local owned_body = state.active == job
     if owned_body then state.active = nil end
+    -- Only refresh at decision boundaries, never on a swing or idle heartbeat.
+    if owned_body or PUBLIC[job.skill] and job.skill ~= "say" and not Observation.SceneCurrent(inst, state, 2) then state.environment = nil end
     if job.delegated == "sit" and status == "completed" then state.plan = nil end
     if state.pending == job then state.pending = nil end
     job.args, job.action = nil, nil
@@ -210,8 +215,8 @@ function M.Blockers(inst,state,job)
 end
 local function Duration(skill, source)
     if source == "ambient" then return 15 end
-    if skill == "execute_sequence" or skill == "move_to" then return 600 end
-    if skill == "cook" or skill == "harvest" or skill == "character_skill" or skill == "pickup_many" or skill == "work_many" then return 300 end
+    if skill == "execute_sequence" or skill == "make" or skill == "move_to" then return 600 end
+    if skill == "collect_materials" or skill == "cook" or skill == "harvest" or skill == "character_skill" or Batch.SKILLS[skill] then return 300 end
     return 120
 end
 local function StartPending(inst, state)
@@ -396,7 +401,7 @@ function M.Call(inst, player, request_id, skill, args, revision, source, plan_id
     end
     state.serial = state.serial + 1
     local job = {id = state.session .. ":a" .. state.serial, request_id = request_id, skill = skill,
-        args = args, issuer = player, source = source, status = "accepted", origin = inst:GetPosition(),
+        args = args, issuer = player, source = source, turn_id = turn_id, status = "accepted", origin = inst:GetPosition(),
         deadline = GetTime() + Duration(skill, source)}
     state.jobs[job.id], state.requests[request_id] = job, job
     state.order[#state.order + 1] = job.id
@@ -493,10 +498,10 @@ function M.GetAction(inst)
     if job.status == "accepted" then job.status = "running"; M.Emit(inst, M.Result(job)) end
     local action = job.action
     if action == nil then
-        if job.skill == "execute_sequence" then
+        if job.skill == "execute_sequence" or job.skill == "collect_materials" or job.skill == "make" then
             action = require("my_friend_body_composition").GetAction(inst, state, job)
-        elseif job.skill == "pickup_many" or job.skill == "work_many" then
-            action = require("my_friend_body_batch").GetAction(inst, state, job)
+        elseif Batch.SKILLS[job.skill] then
+            action = Batch.GetAction(inst, state, job)
         else
             action = require("my_friend_body_actions").GetAction(inst, state, job)
         end

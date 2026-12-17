@@ -122,8 +122,11 @@ function M.InTravelRange(inst, point)
         and GetTime() <= (inst._my_friend_backpack_deadline or 0) then return true end
     local command = inst._my_friend_command
     if command ~= nil and command.id == "touch_tower" then
-        return command.target ~= nil and command.target:IsValid()
-            and DistanceSq(inst:GetPosition(), point) <= 64^2
+        if command.target == nil or not command.target:IsValid() then return false end
+        local home = require("my_friend_home")
+        return DistanceSq(inst:GetPosition(), point) <= 64^2
+            or home.Mode(inst) == "base" and home.IsInBase(inst, inst:GetPosition())
+                and home.IsInBase(inst, point)
     end
     if command ~= nil and command.id == "chop" and action ~= nil
         and action._my_friend_chop_delivery then return true end

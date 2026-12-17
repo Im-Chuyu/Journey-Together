@@ -43,7 +43,7 @@ end
 function M.FindStation(inst, recipe, range)
     local x, y, z, radius = require("my_friend_policy").SearchOrigin(inst, range or 20)
     local best, distance
-    for _, station in ipairs(TheSim:FindEntities(x, y, z, radius,
+    for _, station in ipairs(require("my_friend_discovery").Find(x, y, z, radius,
         {"prototyper"}, {"INLIMBO", "burnt"})) do
         -- CanUsePrototyper checks distance. Check it after walking to the
         -- station, not here while searching for one to approach.

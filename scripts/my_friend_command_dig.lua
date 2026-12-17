@@ -1,3 +1,4 @@
+local Discovery = require("my_friend_discovery")
 local Policy = require("my_friend_policy")
 local Navigation = require("my_friend_navigation")
 local Work = require("my_friend_command_work")
@@ -45,7 +46,7 @@ function M.Action(inst, command, gather, has_room)
     command.dig_failed = command.dig_failed or {}
     local x, y, z = command.player.Transform:GetWorldPosition()
     local best, distance
-    for _, target in ipairs(TheSim:FindEntities(x, y, z, M.RANGE,
+    for _, target in ipairs(Discovery.Find(x, y, z, M.RANGE,
         {"DIG_workable"}, {"INLIMBO", "FX", "DECOR", "fire"})) do
         if M.IsTarget(inst, command, target) and not command.dig_failed[target.GUID]
             and not Navigation.IsBlocked(inst, target:GetPosition())

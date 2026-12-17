@@ -11,6 +11,9 @@ function M.Handle(state, entity)
     if previous ~= nil and state.handles[previous] ~= nil then
         return previous
     end
+    if state.scene_handles ~= nil and state.scene_handles[entity.GUID] ~= nil then
+        return state.scene_handles[entity.GUID]
+    end
     state.handle_serial = state.handle_serial + 1
     local id = "e" .. tostring(state.handle_serial)
     state.handles[id] = {guid = entity.GUID}
@@ -31,7 +34,8 @@ function M.Resolve(state, handle)
     if type(handle) ~= "string" then return end
     local record = state.handles[handle]
     local pins = state.active ~= nil and state.active.pins or nil
-    local guid = record ~= nil and record.guid or pins ~= nil and pins[handle] or nil
+    local guid = record ~= nil and record.guid or pins ~= nil and pins[handle]
+        or state.scene_guids ~= nil and state.scene_guids[handle] or nil
     local entity = guid ~= nil and (Ents or {})[guid] or nil
     return entity ~= nil and entity:IsValid() and entity or nil
 end
@@ -140,7 +144,10 @@ function M.Describe(inst, state, entity, opening, scene)
             record.fill_full=record.fill_percent>=1
         end
     end
-    if c.deployable~=nil then record.deployable=true end
+    if c.deployable ~= nil then
+        record.deployable = true
+        if entity:HasTag("tile_deploy") then record.deploy_action = "DEPLOY_TILEARRIVE" end
+    end
     if c.farmplantable~=nil or c.plantable~=nil then record.plantable=true end
     record.planting_action = c.farmplantable ~= nil and "PLANTSOIL" or c.plantable ~= nil and "PLANT"
         or c.deployable ~= nil and entity:HasAnyTag("treeseed", "deployedplant") and "DEPLOY" or nil
@@ -172,6 +179,10 @@ function M.Describe(inst, state, entity, opening, scene)
     if c.growable ~= nil then record.growth_stage=c.growable.stage end
     if c.farmsoildrinker ~= nil and TheWorld.components~=nil and TheWorld.components.farming_manager ~= nil then
         record.soil_moist=TheWorld.components.farming_manager:IsSoilMoistAtPoint(p.x,0,p.z)
+    end
+    if c.weapon ~= nil then
+        record.weapon = true
+        if type(c.weapon.damage) == "number" then record.damage = c.weapon.damage end
     end
     if c.armor ~= nil then record.armor = c.armor:GetPercent() end
     if container ~= nil then
@@ -237,6 +248,17 @@ function M.Describe(inst, state, entity, opening, scene)
     end
     return record
 end
+function M.InventorySpace(inst)
+    local inv = inst.components.inventory
+    if inv == nil or inv.GetNumSlots == nil or inv.NumItems == nil then return end
+    local total, used = inv:GetNumSlots(), inv:NumItems()
+    local bag = inv.GetOverflowContainer ~= nil and inv:GetOverflowContainer() or nil
+    if bag ~= nil and bag.GetNumSlots ~= nil and bag.NumItems ~= nil then
+        total, used = total + bag:GetNumSlots(), used + bag:NumItems()
+    end
+    return {slots = total, used = used, free = math.max(0, total - used)}
+end
+
 function M.Snapshot(inst, state)
     local c, p = inst.components, inst:GetPosition()
     local out = {prefab = inst.prefab, name = inst:GetDisplayName(), position = {x = p.x, z = p.z},
@@ -249,6 +271,9 @@ function M.Snapshot(inst, state)
         task = inst._my_friend_current_task, inventory = {}, action = state.active ~= nil and {
             action_id = state.active.id, skill = state.active.skill, status = state.active.status,
             stage = state.active.stage, progress = state.active.progress} or nil}
+    out.inventory_space = M.InventorySpace(inst)
+    out.hunger_max = c.hunger ~= nil and c.hunger.max or nil
+    out.sanity_max = c.sanity ~= nil and c.sanity.max or nil
     out.owner = state.owner._my_friend_remote_transport and state.owner.speaker or M.Describe(inst, state, state.owner)
     out.world_control = state.owner._my_friend_remote_transport and state.owner.world_control
         or require("my_friend_body_world").Status(state.owner)
@@ -303,15 +328,11 @@ function M.Snapshot(inst, state)
             raining = weather.israining, snowing = weather.issnowing,
         }
     end
-    local environment = state.environment
-    if environment ~= nil and GetTime() - environment.observed_at < 90
-        and (p.x - environment.position.x)^2 + (p.z - environment.position.z)^2 <= 4^2 then
-        out.environment = environment
-    end
+    if M.SceneCurrent(inst, state, 90) then out.environment = state.environment end
     out.control = state.active == nil and "autonomous" or "action"
     out.planning = require("my_friend_body_api").PlanActive(inst)
     for _, item in ipairs(M.Items(inst)) do
-        if item:IsValid() and #out.inventory < 40 then out.inventory[#out.inventory + 1] = M.Describe(inst, state, item) end
+        if item:IsValid() then out.inventory[#out.inventory + 1] = M.Describe(inst, state, item) end
     end
     return out
 end
@@ -336,7 +357,7 @@ function M.SceneVisible(entity)
         or entity:HasAnyTag("INLIMBO", "FX", "CLASSIFIED") then return false end
     local item = entity.components.inventoryitem
     return (item == nil or item.owner == nil) and (entity.entity == nil or entity.entity:IsVisible()
-        and (entity.entity:GetParent() == nil or entity:HasTag("childdeployblocker")))
+        and (entity.entity:GetParent() == nil or entity.isplayer or entity:HasTag("childdeployblocker")))
 end
 
 local function Visible(inst, e, radius_sq)
@@ -350,7 +371,7 @@ end
 function M.Nearby(inst, radius, cache)
     if cache ~= nil and cache[radius] ~= nil then return cache[radius] end
     local p, entities, seen = inst:GetPosition(), {}, {}
-    for _, e in ipairs(TheSim:FindEntities(p.x, 0, p.z, radius, nil, {"INLIMBO", "FX", "burnt", "fire"})) do
+    for _, e in ipairs(Discovery.Find(p.x, 0, p.z, radius, nil, {"INLIMBO", "FX", "burnt", "fire"})) do
         if not seen[e.GUID] and Visible(inst, e, radius^2) then
             entities[#entities + 1], seen[e.GUID] = e, true
         end
@@ -393,7 +414,7 @@ local function SceneNearby(inst, center, radius, cache)
     local key = string.format("scene:%.17g:%.17g:%.17g", center.x, center.z, radius)
     if cache ~= nil and cache[key] ~= nil then return cache[key] end
     local entities = {}
-    for _, entity in ipairs(TheSim:FindEntities(center.x, 0, center.z, radius, nil, SCENE_EXCLUDE)) do
+    for _, entity in ipairs(Discovery.Find(center.x, 0, center.z, radius, nil, SCENE_EXCLUDE)) do
         if entity ~= inst and M.SceneVisible(entity) and inst:GetDistanceSqToInst(entity) <= 32^2
             and (InScope(entity, "nearby") or HasPhysics(entity)
                 or entity.deploy_smart_radius ~= nil or entity.deploy_extra_spacing ~= nil
@@ -406,36 +427,73 @@ local function SceneNearby(inst, center, radius, cache)
     return entities
 end
 
+function M.SceneCurrent(inst, state, max_age)
+    local env = state.environment
+    return env ~= nil and GetTime() - env.observed_at < max_age and DistanceSq(inst:GetPosition(), env.position) <= 4^2
+end
+
+local function Category(e)
+    local c = e.components
+    if e.isplayer then return "players" end
+    if e:HasTag("epic") and Creature(e) then return "bosses" end
+    if c.inventoryitem ~= nil then return "items" end
+    if InScope(e, "containers") then return "containers" end
+    if Creature(e) then return "creatures" end
+    if c.prototyper ~= nil or e:HasTag("structure") or c.stewer ~= nil then return "buildings" end
+    if c.pickable ~= nil or c.growable ~= nil or e:HasAnyTag("tree", "plant", "farm_plant") then return "plants" end
+    if c.workable ~= nil then return "workables" end
+    return "other"
+end
+
 function M.RefreshEnvironment(inst, state)
-    local p = inst:GetPosition()
+    local p, platform = inst:GetPosition(), inst:GetCurrentPlatform()
     local out = {items = {}, bosses = {}, buildings = {}, containers = {}, creatures = {}, players = {},
-        position = {x = p.x, z = p.z}, observed_at = GetTime(), radius = 20, summary = true, limited = false}
-    for _, e in ipairs(M.Nearby(inst, out.radius)) do
-        local record
-        local function Add(group)
-            if #group >= 12 then out.limited = true; return end
-            record = record or M.Describe(inst, state, e)
-            group[#group + 1] = record
-        end
-        if not e.isplayer and e:HasTag("epic") and Creature(e) then Add(out.bosses)
-        elseif not e.isplayer then
-            local item = e.components.inventoryitem
-            if item ~= nil and item.owner == nil and item.canbepickedup == true then Add(out.items) end
-            if Discovery.Matches(e, "structures") then Add(out.buildings) end
-            if InScope(e, "containers") then Add(out.containers) end
-            if Creature(e) then Add(out.creatures) end
+        plants = {}, workables = {}, other = {}, resources = {}, total = 0, limited = false,
+        position = {x = p.x, z = p.z}, observed_at = GetTime(), radius = 32, summary = false}
+    local groups, handles, guids, entities, seen = {}, {}, {}, {}, {}
+    local function Add(e)
+        if e ~= inst and not seen[e.GUID] and M.SceneVisible(e) and inst:GetDistanceSqToInst(e) <= out.radius^2 then
+            entities[#entities + 1], seen[e.GUID] = e, true
         end
     end
-    local players = {}
-    for _, player in ipairs(AllPlayers or {}) do
-        if player ~= inst and player:IsValid() and inst:GetDistanceSqToInst(player) <= out.radius^2 then
-            players[#players + 1] = player
+    for _, e in ipairs(Discovery.Find(p.x, 0, p.z, out.radius, nil, SCENE_EXCLUDE)) do Add(e) end
+    for _, e in ipairs(AllPlayers or {}) do Add(e) end
+    SortNearby(inst, entities)
+    local function Resource(e, record, action)
+        if e:GetCurrentPlatform() ~= platform or record.burnt or record.fire then return end
+        local key = action .. ":" .. (e.prefab or "")
+        local group = groups[key]
+        if group == nil then
+            group = {action = action, prefab = e.prefab, targets = 0, nearest = record.handle,
+                distance = record.distance, product = action == "PICK" and record.pick_product or nil}
+            out.resources[#out.resources + 1], groups[key] = group, group
         end
+        group.targets = group.targets + 1
     end
-    SortNearby(inst, players)
-    for i = 1, math.min(12, #players) do out.players[i] = M.Describe(inst, state, players[i]) end
-    out.limited = out.limited or #players > 12
+    for _, e in ipairs(entities) do
+        -- Modded scenery may have incomplete components. Preserve its identity
+        -- and location even if a component cannot supply all optional fields.
+        local ok, record = pcall(M.Describe, inst, state, e, nil, true)
+        if not ok then
+            local pos = e:GetPosition()
+            record = {handle = M.Handle(state, e), prefab = e.prefab, position = {x = pos.x, z = pos.z},
+                distance = M.Distance(p, pos), details_limited = true}
+            out.incomplete_details = (out.incomplete_details or 0) + 1
+        end
+        -- The contents of a closed pot are not part of the visible scene.
+        if record.cooking ~= nil and not record.cooking.ready then record.cooking.product = nil end
+        local group = out[Category(e)]
+        group[#group + 1] = record
+        out.total = out.total + 1
+        if record.handle ~= nil then handles[e.GUID], guids[record.handle] = record.handle, e.GUID end
+        if record.work == "CHOP" and record.tree or record.work == "MINE" then Resource(e, record, record.work) end
+        if record.can_pick then Resource(e, record, "PICK") end
+    end
+    -- The rolling handle cache may be smaller than a dense scene. Pin only
+    -- numeric identities for the current observation, never entity references.
+    state.scene_handles, state.scene_guids = handles, guids
     state.environment = out
+    state.scene_id = (state.scene_id or 0) + 1
 end
 
 local SCOPES = {nearby = true, inventory = true, all = true, structures = true, creatures = true, farm = true, scene = true,

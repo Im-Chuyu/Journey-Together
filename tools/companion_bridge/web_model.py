@@ -11,6 +11,7 @@ HEARTBEAT_FRESH = 45
 
 
 class WebChatAdapter:
+    supports_work_chat = True
     label = "模型网页（DeepSeek / 豆包，需要登录并连接扩展）"
 
     def __init__(self, secret=None):

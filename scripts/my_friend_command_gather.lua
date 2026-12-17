@@ -1,3 +1,4 @@
+local Discovery = require("my_friend_discovery")
 -- Focused gathering commands for the uncommon plants that should be handled
 -- separately from the companion's normal resource planner.
 local Policy = require("my_friend_policy")
@@ -31,7 +32,7 @@ local function FindNearby(inst, command, prefab, radius, predicate)
     local point = Origin(command)
     local x, _, z = point:Get()
     local best, distance
-    for _, entity in ipairs(TheSim:FindEntities(x, 0, z, radius, nil,
+    for _, entity in ipairs(Discovery.Find(x, 0, z, radius, nil,
         {"INLIMBO", "burnt", "fire"})) do
         if Pickable(entity, prefab) and (predicate == nil or predicate(entity))
             and entity:GetDistanceSqToPoint(point) <= radius * radius
@@ -92,7 +93,7 @@ end
 local function StoreInFridge(inst, command, item)
     local x, y, z = inst.Transform:GetWorldPosition()
     local best, distance
-    for _, entity in ipairs(TheSim:FindEntities(x, y, z, 24, {"_container"},
+    for _, entity in ipairs(Discovery.Find(x, y, z, 24, {"_container"},
         {"INLIMBO", "burnt", "fire"})) do
         if entity:HasTag("fridge") and entity.components.container ~= nil
             and entity.components.container:CanAcceptCount(item, 1) > 0 then

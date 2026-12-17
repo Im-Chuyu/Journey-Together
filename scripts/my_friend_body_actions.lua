@@ -4,6 +4,7 @@ local Inventory = require("my_friend_inventory")
 local Storage = require("my_friend_body_storage")
 local Policy = require("my_friend_policy")
 local M = {}
+local Batch = require("my_friend_body_batch")
 local LEGACY_USES = {HEAL=true,SEW=true,REPAIR=true,ADDFUEL=true,FERTILIZE=true,READ=true,CAST_POCKETWATCH=true}
 local function API() return require("my_friend_body_api") end
 local function Owned(inst, item)
@@ -50,21 +51,30 @@ local function ProductItems(inst, state, prefab)
     end
     return out
 end
-local function BeginWork(inst, job, target)
-    -- The batch parent reports totals and never exposes individual drop lists.
-    if job.work_before ~= nil or job.parent ~= nil and job.parent.skill == "work_many" then return end
-    job.work_before,job.ground_before,job.work_point = {},{},target:GetPosition()
-    if job.drop_prefab ~= nil then
+local function BeginWork(inst, state, job, target)
+    local batch = job.parent ~= nil and job.parent.skill == "work_many" and job.parent or nil
+    if job.work_before ~= nil or job.tracking_drops then return end
+    if batch ~= nil or job.drop_prefab ~= nil then
         local function OnDrop(_, data)
             local action, loot = job.action, data ~= nil and data.loot or nil
-            if action ~= nil and inst.bufferedaction == action and action.target == target
-                and loot ~= nil and loot:IsValid() and loot.prefab == job.drop_prefab then
+            if action == nil or inst.bufferedaction ~= action or action.target ~= target
+                or loot == nil or not loot:IsValid() then return end
+            if batch ~= nil then
+                if batch.child ~= job or inst._my_friend_body ~= state then return end
+                batch.loot = batch.loot or {}
+                if #batch.loot < 100 then
+                    batch.loot[#batch.loot + 1] = {guid=loot.GUID, handle=Observation.Handle(state,loot)}
+                else batch.loot_limited = true end
+            elseif loot.prefab == job.drop_prefab then
                 job.drop_guid = loot.GUID
             end
         end
+        job.tracking_drops = true
         inst:ListenForEvent("loot_prefab_spawned", OnDrop, target)
         job.cleanup = function() inst:RemoveEventCallback("loot_prefab_spawned", OnDrop, target) end
     end
+    if batch ~= nil then return end
+    job.work_before,job.ground_before,job.work_point = {},{},target:GetPosition()
     for _,item in ipairs(Observation.Items(inst)) do
         job.work_before[item.prefab]=(job.work_before[item.prefab] or 0)+Observation.Size(item)
     end
@@ -101,6 +111,7 @@ local function WorkResult(inst,state,job,details)
 end
 local function FinishWork(inst, state, job, details)
     local result = WorkResult(inst, state, job, details)
+    result.action, result.target_prefab = job.verb, job.work_prefab
     if job.drop_prefab ~= nil then
         local loot = job.drop_guid ~= nil and (Ents or {})[job.drop_guid] or nil
         local item = loot ~= nil and loot:IsValid() and loot.components.inventoryitem or nil
@@ -138,6 +149,8 @@ local function Riding(inst)
 end
 local function Source(job, item)
     local owner = item.components.inventoryitem.owner
+    if job.parent ~= nil and (job.parent.skill == "move_items" or job.parent.skill == "collect_materials" or job.parent.skill == "make")
+        and job.container == nil and owner ~= nil then return nil, "item_moved" end
     if job.container ~= nil then
         local opening = Resolve(job, "container")
         local _, master = Storage.Resolve(opening)
@@ -205,7 +218,15 @@ end
 local function WorkSwing(inst, state, job, target, kind, tool, validate)
     return Make(inst, job, target, kind, tool, nil, function()
         job.progress = job.progress + 1
-        if job.progress >= job.count then FinishWork(inst, state, job, {work_units = job.progress}) end
+        if job.progress >= job.count then
+            FinishWork(inst, state, job, {work_units = job.progress})
+        elseif job.parent ~= nil and job.parent.skill == "work_many" then
+            -- Commit the last hit before a cancellation/timeout can report a shortfall.
+            local workable = target:IsValid() and target.components.workable or nil
+            if workable == nil or not workable:CanBeWorked() or workable:GetWorkAction() ~= kind then
+                FinishWork(inst, state, job, {work_units = job.progress, finished = true})
+            end
+        end
     end, validate)
 end
 
@@ -235,11 +256,49 @@ function M.RepeatWork(inst, previous)
     return action
 end
 
+local STATION_NAMES = {
+    researchlab = {"科学机器", "科學機器", "science machine"},
+    researchlab2 = {"炼金引擎", "煉金引擎", "alchemy engine"},
+    researchlab3 = {"暗影操控器", "shadow manipulator"},
+    researchlab4 = {"灵子分解器", "靈子分解器", "prestihatitator"},
+}
+
+local function CheckStationTarget(state, job, target)
+    if not STATION_NAMES[target.prefab] then return true end
+    local root = job
+    while root.parent do root = root.parent end
+    local input = root.turn_id and state.inputs[root.turn_id]
+    if not input then return true end
+    local text, named = input.text:lower(), nil
+    for prefab, names in pairs(STATION_NAMES) do
+        for _, name in ipairs(names) do
+            if text:find(name, 1, true) then
+                if named and named ~= prefab then return false end
+                named = prefab
+            end
+        end
+    end
+    return not named or named == target.prefab
+end
+
 function M.Prepare(inst, state, job)
     local a, skill = job.args, job.skill
     if not API().LeaderAllows(inst, job) then return false, "leader_dead" end
+    if skill == "make" then
+        local ok, steps, why, details = pcall(require("my_friend_body_make").Plan, inst, state, a)
+        if not ok then return false, "make_planning_failed" end
+        if steps == nil then return false, why, details end
+        job.goal = details
+        return require("my_friend_body_composition").StartSteps(state, job, steps)
+    end
+    if skill == "collect_materials" then
+        if a.kind ~= "craft" and a.kind ~= "cook" then return false, "invalid_recipe_kind" end
+        if a.kind == "craft" and (a.station ~= nil or a.ingredients ~= nil) then return false, "invalid_arguments" end
+        job.stage = "checking_materials"
+        return true
+    end
     if skill=="execute_sequence" then return require("my_friend_body_composition").Prepare(inst,state,job)end
-    if skill == "pickup_many" or skill == "work_many" then return require("my_friend_body_batch").Prepare(inst, state, job) end
+    if Batch.SKILLS[skill] then return Batch.Prepare(inst, state, job) end
     if a.count ~= nil and (not Finite(a.count) or a.count % 1 ~= 0 or a.count < 1 or a.count > 40)
         or a.amount ~= nil and (not Finite(a.amount) or a.amount % 1 ~= 0 or a.amount < 1 or a.amount > 40) then return false, "invalid_count" end
     job.count, job.progress = a.count or a.amount or 1, 0
@@ -353,6 +412,10 @@ function M.Prepare(inst, state, job)
             if item ~= nil and item.owner ~= nil then return false,"work_requires_ground_target" end
             local allowed = {CHOP = true, MINE = true, DIG = true, HAMMER = true, PICK = true, HARVEST = true}
             if not allowed[a.action] or ACTIONS[a.action] == nil then return false, "unsupported_work" end
+            if a.action == "HAMMER" and not CheckStationTarget(state, job, Resolve(job, "target")) then
+                return false, "station_target_mismatch"
+            end
+            job.work_prefab = Resolve(job, "target").prefab
             job.verb = a.action
             if a.drop_prefab ~= nil then
                 if type(a.drop_prefab) ~= "string" or #a.drop_prefab > 80 or not a.drop_prefab:match("^[%w_]+$") then
@@ -469,6 +532,19 @@ local function Transfer(inst, job, action)
     local skill = job.skill
     local item = skill == "pickup" and Resolve(job, "target") or Resolve(job, "item")
     if not ValidItem(item) or EquippedLocked(item) then return false end
+    if job.stowing and (not require("my_friend_body_make").CanStow(inst, item, job.parent.goal)
+        or Observation.Size(item) ~= job.count or require("my_friend_equipment_reserves").GetKeep(inst)[item] ~= nil) then
+        job.operation_error = "item_reserved"
+        return false
+    end
+    if job.material_prefab ~= nil and item.prefab ~= job.material_prefab then
+        job.operation_error = "item_moved"
+        return false
+    end
+    if job.parent ~= nil and job.parent.skill == "move_items" and not Batch.Eligible(inst, job.parent, item) then
+        job.operation_error = "item_moved"
+        return false
+    end
     local source = item.components.inventoryitem.owner
     local opening = source
     if skill == "pickup" then
@@ -1000,7 +1076,7 @@ function M.GetAction(inst, state, job)
             else Fail(inst, job, "target_lost") end
             return
         end
-        BeginWork(inst,job,target)
+        BeginWork(inst,state,job,target)
         local c = target.components
         local tool
         if c.workable ~= nil and job.verb ~= "PICK" and job.verb ~= "HARVEST" then
@@ -1015,7 +1091,13 @@ function M.GetAction(inst, state, job)
                 return
             end
             for _, item in ipairs(Observation.Items(inst)) do
-                if Inventory.IsUsableTool(inst, item, kind) then tool = item; break end
+                if Inventory.IsUsableTool(inst, item, kind) then
+                    if inst.components.inventory:GetEquippedItem(item.components.equippable.equipslot) == item then
+                        tool = item
+                        break
+                    end
+                    tool = tool or item
+                end
             end
             if tool == nil then Fail(inst, job, "missing_tool"); return end
             local slot = tool.components.equippable.equipslot

@@ -10,11 +10,14 @@ import secrets
 import threading
 import time
 
-from .capabilities import NAMES, TOOLS, compact_arguments
+from .capabilities import NAMES, available_tools, compact_arguments
 from .diagnostics import LOG
 from .settings import DEFAULT_CODE
+from .stages import Progress, action_trace, next_stage
+from .model import bounded_speech
+from .speech_language import normalize_chinese
 
-PHYSICAL = {"move_to", "pickup", "drop", "transfer", "equip", "unequip", "craft", "work", "eat", "cook", "use_item", "interact", "engage", "harvest", "character_skill", "pickup_many", "work_many", "perform_action", "execute_sequence", "dismount", "emote", "revive"}
+PHYSICAL = {"make", "collect_materials", "move_to", "pickup", "drop", "transfer", "move_items", "equip", "unequip", "craft", "work", "eat", "cook", "use_item", "interact", "engage", "harvest", "character_skill", "pickup_many", "work_many", "perform_action", "execute_sequence", "dismount", "emote", "revive"}
 PUBLIC = {"query_batch", "say", "observe", "query_recipe", "query_sites", "query_actions", "get_capabilities", "get_action_status",
           "save_game", "rollback_game", "pause_game", "kick_player", "ban_player"}
 AMBIENT = {"say", "observe", "query_actions", "get_capabilities", "emote", "move_to", "equip", "unequip", "interact"}
@@ -44,6 +47,8 @@ class Store:
         self.connected = False
         self.last_seen = 0
         self.snapshot = {}
+        self.scene = self.scene_id = self.decision_scene = None
+        self.incoming = None
         self.commands = OrderedDict()
         self.results = OrderedDict()
         self.events_seen = deque(maxlen=256)
@@ -61,6 +66,7 @@ class Store:
         self.pending_future = None
         self.last_user_at = 0
         self.input_protocol = 1
+        self.supported = NAMES
         self.inputs = OrderedDict()
         self.chat_queue = deque()
         self.finished_inputs = deque(maxlen=64)
@@ -90,21 +96,48 @@ class Store:
         with self.condition:
             if self.is_connected():
                 if self.session == session:
-                    return {"token": self.token, "protocol": 1}
+                    return {"token": self.token, "protocol": 1, "scene_protocol": 1}
                 raise BridgeError("已有游戏连接，请先断开")
             self._invalidate_locked()
             self.token, self.session = secrets.token_urlsafe(32), session
             self.connected, self.last_seen = True, time.monotonic()
             self.safety_signature = None
             self.input_protocol = 2 if data.get("input_protocol") == 2 else 1
+            offered = data.get("capabilities")
+            self.supported = NAMES.intersection(v for v in offered if isinstance(v, str)) if isinstance(offered, list) else NAMES
             self.inputs.clear(); self.chat_queue.clear(); self.finished_inputs.clear(); self.input_seen.clear()
             self.commands.clear(); self.results.clear(); self.events_seen.clear(); self.playback.clear(); self.snapshot = {}
             self.history.clear()
             self.task_memory.clear()
+            self.scene = self.scene_id = self.decision_scene = self.incoming = None
             self.condition.notify_all()
         self.notify("connected", companion=data.get("companion"), owner=data.get("owner"))
         LOG.info("game_connected")
-        return {"token": self.token, "protocol": 1}
+        return {"token": self.token, "protocol": 1, "scene_protocol": 1}
+
+    def _assemble(self, data):
+        """One bounded upload per authenticated session, committed only on the last part."""
+        transfer, part, fragment = data.get("transfer"), data.get("part"), data.get("fragment")
+        if (type(transfer) is not int or type(part) is not int or not 1 <= part <= 320
+                or not isinstance(fragment, str) or not fragment or type(data.get("last")) is not bool):
+            raise BridgeError("场景分包格式错误")
+        if part == 1:
+            self.incoming = {"id": transfer, "parts": [], "size": 0}
+        current = self.incoming
+        if not current or current["id"] != transfer or part != len(current["parts"]) + 1:
+            raise BridgeError("场景分包顺序错误")
+        current["size"] += len(fragment.encode("utf-8"))
+        if current["size"] > 8 * 1024 * 1024:
+            self.incoming = None
+            raise BridgeError("场景数据超过 8 MiB")
+        current["parts"].append(fragment)
+        if not data["last"]:
+            return None
+        self.incoming = None
+        packet = json.loads("".join(current["parts"]))
+        if not isinstance(packet, dict) or set(packet) - {"snapshot", "events"}:
+            raise BridgeError("场景分包内容错误")
+        return packet
 
     def exchange(self, data):
         with self.condition:
@@ -112,8 +145,22 @@ class Store:
             if not self.is_connected() or not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, self.token) or data.get("session") != self.session:
                 raise BridgeError("会话已失效")
             self.last_seen = time.monotonic()
+            if "fragment" in data:
+                packet = self._assemble(data)
+                if packet is None:
+                    return {"part": data["part"], "closed": self.stopped}
+                data = packet
+            else:
+                self.incoming = None
             snapshot = data.get("snapshot")
             if isinstance(snapshot, dict):
+                if "scene_id" in snapshot:
+                    if isinstance(snapshot.get("environment"), dict):
+                        self.scene_id, self.scene = snapshot["scene_id"], snapshot["environment"]
+                    elif self.scene is not None and snapshot["scene_id"] == self.scene_id:
+                        snapshot = {**snapshot, "environment": self.scene}
+                    else:
+                        raise BridgeError("场景编号与当前连接不符")
                 self.snapshot = snapshot
                 known = {"ghost", "leader_dead", "dead", "low_hunger", "darkness", "temperature",
                          "hurt_evade", "recent_hurt", "threat", "survival_recheck"}
@@ -185,6 +232,7 @@ class Store:
                 self.commands.clear()
                 self.inputs.clear(); self.chat_queue.clear()
                 self._invalidate_locked()
+                self.scene = self.scene_id = self.decision_scene = self.incoming = None
                 self.notify("disconnected", reason=data["closing"])
                 known_reason = data["closing"] if isinstance(data["closing"], str) and data["closing"] in {
                     "manual_command", "user_disconnected", "bridge_unavailable", "owner_or_body_changed",
@@ -214,6 +262,7 @@ class Store:
                 self.chat_queue.clear()
                 self.playback.clear()
                 self._invalidate_locked()
+                self.scene = self.scene_id = self.decision_scene = self.incoming = None
                 self.notify("disconnected", reason="connection_timeout")
                 LOG.info("game_closed reason=connection_timeout")
             return self.connected and not self.stopped
@@ -259,10 +308,10 @@ class Store:
         LOG.info("game_action_queued skill=%s", skill)
         return request_id
 
-    def wait(self, request_id, timeout=320, accept_running=False, version=None):
+    def wait(self, request_id, timeout=320, accept_running=False, version=None, on_chat=None):
         deadline = time.monotonic() + timeout
-        with self.condition:
-            while True:
+        while True:
+            with self.condition:
                 if version is not None and version != self.turn_version:
                     raise PlanCancelled("新指令已接替旧规划")
                 result = self.results.get(request_id)
@@ -273,7 +322,13 @@ class Store:
                     raise BridgeError("游戏连接中断，等待重新配对")
                 if time.monotonic() >= deadline:
                     raise BridgeError("等待动作结果超时；请检查游戏状态")
-                self.condition.wait(.5)
+                if not (on_chat and self.chat_queue and result and result.get("action_id")):
+                    self.condition.wait(.5)
+                    continue
+                event = self.chat_queue.popleft()
+            # The game keeps running and exchanging receipts while the same
+            # model worker answers. Do not hold the condition across inference.
+            on_chat(event, result["action_id"])
 
     def _invalidate_locked(self):
         self.turn_version += 1
@@ -322,7 +377,8 @@ class Store:
         self.input_seen.append(turn_id)
         self.last_user_at = time.monotonic()
         self.notify("user", text=text, speaker=speaker.get("name"), input_id=event.get("input_id"))
-        if self.busy and self.turn_source == "user" and not event.get("can_work"):
+        if self.busy and self.turn_source == "user" and (
+                not event.get("can_work") or getattr(self.adapter, "supports_work_chat", False) is True):
             if len(self.chat_queue) >= 16:
                 self.finished_inputs.append(turn_id)
                 self.notify("error", message="聊天队列已满，请稍后再说")
@@ -359,6 +415,96 @@ class Store:
             self.submit("", source="ambient")
             return True
 
+    def _work_message(self, event, action_id, *, session, version, original, issuer, followups, progress):
+        turn = event["turn_id"]
+        speaker = event["speaker"]
+        user = speaker.get("userid")
+        handed_off = False
+        stopped = False
+
+        def authorized():
+            leader = self.snapshot.get("leader") or {}
+            return bool(user and user == issuer and event.get("can_work") is True
+                        and (not leader or leader.get("userid") == user))
+
+        try:
+            with self.condition:
+                if version != self.turn_version or session != self.session:
+                    raise PlanCancelled("任务已变更")
+                can_change = authorized()
+                action = self.snapshot.get("action") or {}
+                work = {k: action[k] for k in ("skill", "stage", "progress") if k in action}
+                if can_change:
+                    work["request"] = original
+                    work["progress_info"] = progress.guidance()
+                    work["inventory_space"] = self.snapshot.get("inventory_space")
+                    work["followups"] = list(followups)
+                history = [{k: entry.get(k, "") for k in ("user", "assistant")} for entry in self.history
+                           if user and entry.get("_memory_key") == user and entry.get("kind") == "user"][-3:]
+                context = {"input_kind": "work_chat", "utterance": event["text"],
+                           "speaker": {k: speaker[k] for k in ("name", "character", "ghost") if k in speaker},
+                           "can_change": can_change, "work": work if can_change else {},
+                           "snapshot": dict(self.snapshot), "tools": [], "results": [], "history": history}
+                revision = self.snapshot.get("revision", 0)
+            self.notify("work_chat")
+            decision = self.adapter.decide(context)
+            if not isinstance(decision, dict) or decision.get("skill") or decision.get("plan"):
+                raise ValueError("invalid_chat_decision")
+            intent = (decision.get("arguments") or {}).get("intent", "chat")
+            reply = decision.get("text", "")
+            if isinstance(reply, str):
+                reply = bounded_speech(normalize_chinese(reply, context["snapshot"].get("language")))
+            if intent not in ("chat", "append", "stop", "replace") or not isinstance(reply, str) or len(reply.encode()) > 600:
+                raise ValueError("invalid_chat_decision")
+            with self.condition:
+                if version != self.turn_version or session != self.session or self.snapshot.get("revision", 0) != revision:
+                    raise PlanCancelled("任务已变更")
+                if intent != "chat" and not (can_change and authorized()):
+                    intent, reply = "chat", "我先把手上的事做完。"
+                if intent == "append":
+                    followups.append(event["text"])
+                    # Urging the companion to act should not unlock more searches.
+                    progress.comment = event["text"]
+                elif intent == "chat" and can_change:
+                    progress.comment = event["text"]
+                LOG.info("work_message turn=%d intent=%s", version, intent)
+            metadata = dict(expected_session=session, version=version, revision=revision, source="user", turn_id=turn)
+            if intent in ("stop", "replace") and action_id:
+                cancel_id = self.enqueue("cancel", {"action_id": action_id}, **metadata)
+                cancelled = self.wait(cancel_id, version=version)
+                if cancelled.get("status") != "completed":
+                    raise BridgeError("游戏未接受取消请求")
+            stopped = intent == "stop"
+            if intent == "replace":
+                with self.condition:
+                    if version != self.turn_version or not authorized():
+                        raise PlanCancelled("任务已变更")
+                    handed_off = True
+                    self._start_turn_locked(event["text"], "user", event)
+                raise PlanCancelled("已切换任务")
+            if reply:
+                result = self.wait(self.enqueue("say", {"text": reply, "speak": True}, **metadata), version=version)
+                if result.get("status") == "completed":
+                    self.notify("assistant", text=reply, action_id=result.get("action_id"))
+                    with self.condition:
+                        if version == self.turn_version and user:
+                            self.history.append({"user": event["text"], "assistant": reply, "kind": "user",
+                                                 "speaker": speaker, "_memory_key": user, "_during": version})
+            if intent == "stop":
+                raise PlanCancelled("玩家要求停止")
+        except PlanCancelled:
+            raise
+        except Exception as error:
+            # A failed side conversation must not discard the original job.
+            LOG.warning("work_chat_failed category=%s", type(error).__name__)
+            if stopped:
+                raise PlanCancelled("玩家要求停止") from error
+            self.notify("error", message="这条消息未能处理，原任务继续。")
+        finally:
+            with self.condition:
+                if not handed_off and session == self.session:
+                    self.finished_inputs.append(turn)
+
     def _turn(self, text, session, version, source, input_event=None):
         results = deque(maxlen=32)
         task_plan = {}
@@ -366,7 +512,17 @@ class Store:
         turn_id = input_event.get("turn_id") if input_event else None
         model_turn_id = turn_id or secrets.token_hex(12)
         speaker_id = (input_event["speaker"].get("userid") if input_event else None)
-        max_rounds = getattr(self.adapter, "max_turn_rounds", None)
+        progress = Progress()
+        followups = deque(maxlen=8)
+        work_chat = source == "user" and getattr(self.adapter, "supports_work_chat", False) is True
+
+        def answer(event, action_id):
+            self._work_message(event, action_id, session=session, version=version,
+                               original=text, issuer=speaker_id, followups=followups, progress=progress)
+            self.notify("work_resumed")
+
+        announcement = None
+        LOG.info("turn_started turn=%d source=%s", version, "ambient" if source == "ambient" else "user")
 
         def remember(reply, **details):
             with self.condition:
@@ -379,12 +535,20 @@ class Store:
             for iteration in count():
                 if source == "ambient" and iteration >= 4:
                     return
-                if type(max_rounds) is int and iteration >= max_rounds:
-                    raise BridgeError("这轮已达到 API 调用上限。已完成的动作会保留，可继续交代剩余事项。")
+                # Short actions can finish before an interjection is picked up.
+                if work_chat and results:
+                    with self.condition:
+                        event = self.chat_queue.popleft() if self.chat_queue and version == self.turn_version else None
+                    if event:
+                        answer(event, None)
+                finish_only = source == "user" and progress.finish_only
                 with self.condition:
                     if not self.connected or self.session != session or version != self.turn_version:
                         raise PlanCancelled("控制意图已改变，停止旧规划")
-                    snapshot = json.loads(json.dumps(self.snapshot))
+                    # Snapshots are replaced wholesale. The only nested edits below
+                    # are to a fresh speaker dictionary, never to the shared scene.
+                    snapshot = dict(self.snapshot)
+                    self.decision_scene = snapshot.get("environment")
                     current_owner = snapshot.get("owner") or {}
                     memory_key = speaker_id if input_event else current_owner.get("userid") or "local"
                     can_work = True
@@ -409,18 +573,26 @@ class Store:
                         can_work = not leader or leader.get("userid") == current_owner.get("userid")
                         snapshot["can_work"] = can_work
                     allowed = (NAMES if can_work else PUBLIC) if source == "user" else AMBIENT if can_work else AMBIENT & PUBLIC
+                    allowed = allowed & self.supported
+                    if source == "user" and progress.action_only:
+                        allowed = progress.action_tools(allowed)
                     context = {"utterance": text, "snapshot": snapshot,
                                "turn_id": model_turn_id, "turn_phase": "continuation" if iteration else "input",
                                "results": list(results), "results_limited": iteration > results.maxlen,
-                               "history": [{k: v for k, v in entry.items() if k != "_memory_key"}
+                               "history": [{k: v for k, v in entry.items() if k not in {"_memory_key", "_during"}}
                                            for entry in self.history if memory_key is not None
-                                           and entry.get("_memory_key") == memory_key and entry["kind"] == source],
-                               "tools": [tool for tool in TOOLS if tool["name"] in allowed],
+                                           and entry.get("_memory_key") == memory_key and entry["kind"] == source and entry.get("_during") != version],
+                               "tools": [] if finish_only else available_tools(allowed),
+                               "finish_only": finish_only, "action_only": progress.action_only, "stage_context": progress.guidance(),
+                               "followups": list(followups),
                                "input_kind": source, "task_plan": json.loads(json.dumps(task_plan))}
+                    progress.comment = None
                     if source == "user" and memory_key is not None:
                         context["last_task"] = self.task_memory.get(memory_key)
                     revision = self.snapshot.get("revision", 0)
                 try:
+                    LOG.info("turn_decision turn=%d round=%d summary=%s", version, iteration + 1, finish_only)
+                    self.notify("planning", round=iteration + 1, summary=finish_only)
                     decision = self.adapter.decide(context)
                 except (ValueError, RuntimeError) as error:
                     raise BridgeError(str(error)) from error
@@ -432,9 +604,17 @@ class Store:
                 if "plan" in decision:
                     from .model import validate_plan
                     task_plan = validate_plan(decision["plan"])
+                if finish_only and decision.get("skill") not in (None, "say"):
+                    raise BridgeError("多次操作没有进展，已停止重复调用。请查看动作记录。")
                 if decision.get("skill") is not None and decision["skill"] not in allowed:
+                    if progress.action_only and decision["skill"] in NAMES:
+                        refusal = {"skill": decision["skill"], "status": "failed", "reason": "needs_action_or_summary"}
+                        results.append(refusal)
+                        progress.record(refusal)
+                        continue
                     results.append({"skill": decision["skill"], "status": "failed",
                                     "reason": "ambient_action_not_allowed" if source == "ambient" else "leader_only_work"})
+                    progress.record(results[-1])
                     continue
                 reply = decision.get("text")
                 speak = True
@@ -451,26 +631,51 @@ class Store:
                         raise BridgeError("说话文字或语音开关格式不正确")
                     decision = {"text": reply}
                     LOG.info("model_say_terminal")
-                if reply:
-                    if not isinstance(reply, str) or len(reply.encode()) > 600:
-                        raise BridgeError("模型回复超过 600 UTF-8 字节")
-                    spoken = self.wait(self.enqueue("say", {"text": reply, "speak": speak}, expected_session=session,
-                        version=version, revision=revision, source=source, turn_id=turn_id), version=version)
-                    if spoken.get("status") == "completed":
-                        self.notify("assistant", text=reply, action_id=spoken.get("action_id"))
+                if isinstance(reply, str):
+                    reply = bounded_speech(normalize_chinese(reply, snapshot.get("language")))
+                # A continuation is another planning step, not another player message.
                 skill = decision.get("skill")
+                arguments = decision.get("arguments", {})
+                boundary = None
+                if skill == "execute_sequence" and isinstance(arguments, dict):
+                    arguments, boundary = next_stage(arguments)
+                    if boundary:
+                        LOG.info("turn_stage turn=%d submitted=%d deferred=%d", version, boundary["submitted"], len(boundary["deferred"]))
+                if reply and announcement is not None and (skill or reply == announcement):
+                    LOG.info("turn_speech_suppressed turn=%d round=%d", version, iteration + 1)
+                    announce = False
+                else:
+                    announce = bool(reply)
+                if announce and (not isinstance(reply, str) or len(reply.encode()) > 600):
+                    raise BridgeError("模型回复超过 600 UTF-8 字节")
+                metadata = dict(expected_session=session, version=version, revision=revision, source=source, turn_id=turn_id)
+                # The next exchange can deliver the acknowledgment and the first
+                # action together. Speech never gates starting a validated job.
+                with self.condition:
+                    speech_id = self.enqueue("say", {"text": reply, "speak": speak}, **metadata) if announce else None
+                    action_id = self.enqueue(skill, arguments, **metadata) if skill else None
+                spoken = self.wait(speech_id, version=version) if speech_id else {}
+                if spoken.get("status") == "completed":
+                    if skill:
+                        announcement = reply
+                    self.notify("assistant", text=reply, action_id=spoken.get("action_id"))
                 if skill is None:
                     if source == "ambient":
                         LOG.info("ambient_finished outcome=%s", "spoken" if reply and spoken.get("status") == "completed" else "silent")
                     if source != "ambient" or reply:
                         remember(reply or "")
                     return
-                result = self.wait(self.enqueue(skill, decision.get("arguments", {}), expected_session=session,
-                    version=version, revision=revision, source=source, turn_id=turn_id), version=version,
-                    timeout=650 if skill in {"execute_sequence", "move_to"} else 320)
+                result = self.wait(action_id, version=version,
+                    on_chat=answer if work_chat and skill in PHYSICAL else None,
+                    timeout=650 if skill in {"execute_sequence", "make", "move_to"} else 320)
                 if skill != "execute_sequence":
-                    result = {**result, "arguments": compact_arguments(decision.get("arguments", {}))}
+                    result = {**result, "arguments": compact_arguments(arguments)}
+                if boundary:
+                    result = {**result, "stage_boundary": boundary}
                 results.append(result)
+                progress.record(result, arguments)
+                LOG.info("task_progress turn=%d idle=%d reads=%d operations=%s", version, progress.idle,
+                         progress.reads, action_trace(result))
                 world_skills = {"save_game", "rollback_game", "pause_game", "kick_player", "ban_player"}
                 details = result.get("result") or {}
                 if skill in world_skills and (details.get("needs_reason") or result.get("reason") in {
@@ -498,19 +703,21 @@ class Store:
         except Exception as error:
             with self.condition:
                 if version == self.turn_version:
-                    LOG.warning("turn_failed category=%s", type(error).__name__)
+                    LOG.warning("turn_failed category=%s turn=%d rounds=%d", type(error).__name__, version, len(results))
                     self.notify("error", message=str(error) if isinstance(error, BridgeError) else type(error).__name__)
         finally:
             with self.condition:
                 if version == self.turn_version and source == "user" and results and memory_key is not None:
                     from .model import execution_summary
-                    effects = execution_summary(results, keep_arguments=False)["completed_actions"]
+                    summary = execution_summary(results, keep_arguments=False)
+                    effects = summary["completed_actions"]
                     last = results[-1]
-                    if effects or task_plan or last.get("status") == "failed" and last.get("skill") in NAMES - PUBLIC:
+                    if effects or summary["partial_batches"] or task_plan or last.get("status") == "failed" and last.get("skill") in NAMES - PUBLIC:
                         self.task_memory[memory_key] = {
                             "utterance": text,
                             "plan": {k: v for k, v in task_plan.items() if k != "bindings"},
                             "effects": effects[-12:],
+                            "partial_batches": summary["partial_batches"],
                             "last_receipt": {k: last[k] for k in ("skill", "status", "reason") if k in last},
                         }
                         self.task_memory.move_to_end(memory_key)
@@ -519,6 +726,7 @@ class Store:
                 if turn_id and turn_id not in self.finished_inputs:
                     self.finished_inputs.append(turn_id)
                 if version == self.turn_version:
+                    self.condition.notify_all()
                     self.busy = False
                     self.turn_source = None
                     self.current_input = None

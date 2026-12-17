@@ -1,3 +1,4 @@
+local Discovery = require("my_friend_discovery")
 local Policy = require("my_friend_policy")
 local M = {}
 M.RANGE = 24
@@ -37,18 +38,24 @@ function M.GetAction(inst, command)
     end
     local target = command.target
     if not IsTower(target) then
+        local home = require("my_friend_home")
         local base = require("my_friend_base_ai").GetBasePoint(inst)
-        local atbase = base ~= nil and inst:GetDistanceSqToPoint(base) <= 40 ^ 2
-        local origin = atbase and base or command.origin or inst:GetPosition()
+        local radius = home.Mode(inst) == "base" and home.Radius(inst) or 40
+        local origin = command.origin or inst:GetPosition()
         local best
-        for _, entity in ipairs(TheSim:FindEntities(origin.x, 0, origin.z,
-            atbase and 40 or M.RANGE, nil, {"INLIMBO", "burnt", "fire"})) do
-            if IsTower(entity) and (IsActiveTower(entity)
-                or entity.components.channelable:GetEnabled()
-                    and not entity.components.channelable:IsChanneling()) then
-                local distance = inst:GetDistanceSqToInst(entity)
-                if best == nil or distance < best then target, best = entity, distance end
+        local function Search(point, range)
+            for _, entity in ipairs(Discovery.Find(point.x, 0, point.z, range, nil, {"INLIMBO", "burnt", "fire"})) do
+                if IsTower(entity) and (IsActiveTower(entity)
+                    or entity.components.channelable:GetEnabled()
+                        and not entity.components.channelable:IsChanneling()) then
+                    local distance = inst:GetDistanceSqToInst(entity)
+                    if best == nil or distance < best then target, best = entity, distance end
+                end
             end
+        end
+        Search(origin, M.RANGE)
+        if best == nil and base ~= nil and inst:GetDistanceSqToPoint(base) <= radius^2 then
+            Search(base, radius)
         end
         command.target = target
     end

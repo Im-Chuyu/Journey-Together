@@ -23,7 +23,7 @@ end
 
 function M.FindHoles(x, z, radius)
     local holes = {}
-    for _, entity in ipairs(TheSim:FindEntities(x, 0, z, radius, {"soil"}, {"NOCLICK", "NOBLOCK", "INLIMBO"})) do
+    for _, entity in ipairs(require("my_friend_discovery").Find(x, 0, z, radius, {"soil"}, {"NOCLICK", "NOBLOCK", "INLIMBO"})) do
         if M.IsOpenHole(entity) then holes[#holes + 1] = entity end
     end
     return holes

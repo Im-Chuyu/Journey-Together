@@ -102,15 +102,15 @@ function M.Craft(inst, recipe, count)
     out.stage="recipe_query"
     return out
 end
-local function Cook(inst, state, recipe, cooker, count, wanted, mix, nearby)
+local function Cook(inst, state, recipe, cooker, count, wanted, mix, nearby, storage)
     local planner = require("my_friend_recipe_planner")
-    local containers, ground, stations, stations_limited = {}, {}, {}, false
+    local containers, ground, stations = {}, {}, {}
     local openings = {}
     local platform = inst:GetCurrentPlatform()
-    for _, entity in ipairs(Observation.Nearby(inst, 20, nearby)) do
+    for _, entity in ipairs(Observation.Nearby(inst, 32, nearby)) do
         if entity:GetCurrentPlatform() == platform then
             local c = entity.components
-            if Storage.Accessible(inst, entity) then
+            if storage and Storage.Accessible(inst, entity) then
                 local _, owner = Storage.Resolve(entity)
                 if openings[owner] == nil then containers[#containers+1], openings[owner] = owner, entity end
             end
@@ -118,15 +118,16 @@ local function Cook(inst, state, recipe, cooker, count, wanted, mix, nearby)
                 ground[#ground+1] = entity
             end
             if c.stewer ~= nil and require("my_friend_cookpot").PREFABS[entity.prefab] then
-                if #stations < 12 then stations[#stations+1] = Observation.Describe(inst,state,entity)
-                else stations_limited = true end
+                local station = Observation.Describe(inst,state,entity)
+                station.within_cooking_range = inst:GetDistanceSqToInst(entity) <= 20^2
+                stations[#stations+1] = station
             end
         end
     end
     local explicit = mix ~= nil
     local out = {kind="cook",recipe=wanted,product=wanted,name=Name(wanted),cooker=cooker,pots=count,
         health=recipe.health,hunger=recipe.hunger,sanity=recipe.sanity,ingredients={},sources={},
-        stations=stations,stations_limited=stations_limited,radius=20,supplies_limited=false,stage="recipe_query",expected_output=count}
+        stations=stations,stations_limited=false,storage_checked=storage,radius=32,cooking_radius=20,supplies_limited=false,stage="recipe_query",expected_output=count}
     local plan, pending
     local pool = explicit and require("my_friend_body_cooking").Pool(inst,containers,ground)
         or planner.Pool(inst,containers,ground)
@@ -139,7 +140,8 @@ local function Cook(inst, state, recipe, cooker, count, wanted, mix, nearby)
     out.pending,out.valid_mix = pending == true,plan ~= nil
     if plan == nil then
         out.reason=pending and "recipe_search_pending" or "no_valid_mix_in_observed_supplies"
-        out.next_step="observe_resources_or_validate_proposed_four_ingredients"
+        out.next_step=not storage and not pending and "retry_with_include_storage_or_supply_ingredients"
+            or "observe_resources_or_validate_proposed_four_ingredients"
         return out
     end
     out.mix,out.materials_ready,out.unavailable = plan.prefabs,true,{}
@@ -187,6 +189,8 @@ end
 
 function M.Query(inst, state, args, nearby)
     local kind, count = args.kind or "craft", args.count or 1
+    if args.include_storage ~= nil and type(args.include_storage) ~= "boolean" then return nil, "invalid_arguments" end
+    local storage = args.include_storage == true
     if type(args.query) ~= "string" or #args.query < 1 or #args.query > 120
         or type(count) ~= "number" or count < 1 or count > 40 or count % 1 ~= 0
         or not (kind == "craft" or kind == "cook") then return nil, "invalid_arguments" end
@@ -203,8 +207,23 @@ function M.Query(inst, state, args, nearby)
     local recipe
     if kind == "craft" then recipe = GetValidRecipe(name) else recipe = recipes[name] end
     if recipe == nil then return nil, "unknown_recipe" end
-    if kind == "cook" then return Cook(inst, state, recipe, cooker, count, name, args.ingredients, nearby) end
+    if kind == "cook" then return Cook(inst, state, recipe, cooker, count, name, args.ingredients, nearby, storage) end
     local out = M.Craft(inst, recipe, count)
+    M.Sources(inst, state, recipe, out, storage, nearby)
+    out.radius, out.observed_at = 32, GetTime()
+    if recipe.placer ~= nil then
+        out.placement = require("my_friend_body_sites").Query(inst, state, {recipe=name})
+    end
+    out.next_step=out.prepared and count == 1 and "place_prepared_build"
+        or not out.builder_tag_met and "character_not_allowed" or not out.character_resources_ready and "resolve_character_resources"
+        or not out.has_ingredients and out.materials_ready and "resolve_native_recipe_conditions" or not out.materials_ready and (#out.sources>0 and "collect_sources" or "resolve_missing_conditions")
+        or not out.can_build_technology and "approach_station"
+        or out.can_prepare and "prepare_or_place_at_chosen_site" or out.requires_placement and "choose_site_then_craft" or "craft"
+    return out
+end
+
+function M.Sources(inst, state, recipe, out, storage, nearby)
+    out.storage_checked = storage
     -- Match actual deficits before publishing any handles or applying an
     -- observation page limit. Unrelated boxes and loot cannot hide supplies.
     out.sources, out.stations = {}, {}
@@ -249,17 +268,20 @@ function M.Query(inst, state, args, nearby)
     end
     local candidates = Observation.Nearby(inst, 32, nearby)
     local seen_storage = {}
+    local contents = nearby and nearby.contents or {}
+    if nearby then nearby.contents = contents end
     for _, entity in ipairs(candidates) do
         if entity:GetCurrentPlatform() == platform then AddSource(entity) end
     end
     for _, entity in ipairs(candidates) do
         if entity:GetCurrentPlatform() == platform then
             local c = entity.components
-            if Storage.Accessible(inst, entity) then
+            if storage and Storage.Accessible(inst, entity) then
                 local container, owner = Storage.Resolve(entity)
                 if not seen_storage[owner] then
                     seen_storage[owner] = true
-                    for _, item in ipairs(container:GetAllItems()) do AddSource(item, entity, owner) end
+                    contents[owner] = contents[owner] or container:GetAllItems()
+                    for _, item in ipairs(contents[owner]) do AddSource(item, entity, owner) end
                 end
             end
             if c.prototyper ~= nil and tech.StationCanTeach ~= nil and tech.StationCanTeach(inst, entity, recipe) then
@@ -273,16 +295,6 @@ function M.Query(inst, state, args, nearby)
         end
     end
     out.unavailable = needed
-    out.radius, out.observed_at = 32, GetTime()
-    if recipe.placer ~= nil then
-        out.placement = require("my_friend_body_sites").Query(inst, state, {recipe=name})
-    end
-    out.next_step=out.prepared and count == 1 and "place_prepared_build"
-        or not out.builder_tag_met and "character_not_allowed" or not out.character_resources_ready and "resolve_character_resources"
-        or not out.has_ingredients and out.materials_ready and "resolve_native_recipe_conditions" or not out.materials_ready and (#out.sources>0 and "collect_sources" or "resolve_missing_conditions")
-        or not out.can_build_technology and "approach_station"
-        or out.can_prepare and "prepare_or_place_at_chosen_site" or out.requires_placement and "choose_site_then_craft" or "craft"
-    return out
 end
 function M.Capabilities(inst)
     local reader = inst.components.reader ~= nil

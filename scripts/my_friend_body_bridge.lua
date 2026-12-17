@@ -156,6 +156,41 @@ local function Post(inst, state, path, payload, callback)
     if not ok and not done then done = true; Cancel(timer); callback(nil, "http_api_error") end
     return timer
 end
+-- Keep a large scene and the input/receipt that triggered it atomic. Intermediate
+-- replies only acknowledge transport parts and can never dispatch game actions.
+local function Exchange(inst, state, payload, size, callback)
+    local relay = state.relay_owner ~= nil or state.owner._my_friend_remote_transport
+    local limit = relay and 54000 or 240000
+    if not state.scene_protocol or size <= limit then return Post(inst, state, "exchange", payload, callback) end
+    local body = json.encode({snapshot = payload.snapshot, events = payload.events})
+    local cursor, index = 1, 0
+    local transfer = {}
+    state.transfer_id = (state.transfer_id or 0) + 1
+    function transfer:Cancel()
+        self.cancelled = true
+        Cancel(self.pending)
+    end
+    local function Next()
+        local start = cursor
+        -- Quoting the JSON fragment can double its byte length. Keep UTF-8 whole.
+        cursor = math.min(#body + 1, start + limit / 2)
+        while cursor <= #body and body:byte(cursor) >= 128 and body:byte(cursor) < 192 do cursor = cursor - 1 end
+        index = index + 1
+        local part, last = index, cursor > #body
+        local task = Post(inst, state, "exchange", {session = payload.session, token = payload.token,
+            transfer = state.transfer_id, part = part, last = last, fragment = body:sub(start, cursor - 1)}, function(reply, reason)
+            if transfer.cancelled or state.transport_closed or not inst:IsValid() or inst._my_friend_body ~= state then return end
+            if not RelayAuthorized(inst, state) then return end
+            if reply == nil or last or reply.closed then callback(reply, reason)
+            elseif reply.part ~= part then callback(nil, "invalid_fragment_ack")
+            else Next() end
+        end)
+        if index == part then transfer.pending = task end
+    end
+    Next()
+    return transfer
+end
+
 local function Clean(value, depth)
     if value == json.null then return nil end
     if type(value) ~= "table" then return value end
@@ -215,11 +250,26 @@ Poll = function(inst, state)
     end
     local snapshot = API.Observation.Snapshot(inst, state)
     local request_revision = state.revision
+    -- A heartbeat only needs the scene ID. Do not serialize a forest every half second.
+    local env = snapshot.environment
+    if env ~= nil and state.scene_protocol then
+        snapshot.scene_id = state.scene_id
+        snapshot.environment = nil
+    end
     local signature = json.encode(snapshot)
+    local scene_id = snapshot.scene_id
+    local changed = signature ~= state.snapshot_signature
+    local size = changed and #signature or 0
+    if scene_id ~= nil and scene_id ~= state.sent_scene then
+        snapshot.environment = env
+        size = size + #json.encode(env) + 32
+        changed = true
+    end
     local events = {}; for i = 1, math.min(12, #state.events) do events[#events + 1] = state.events[i] end
+    if #events > 0 then size = size + #json.encode(events) end
     state.flush_pending = false
-    local timeout = Post(inst, state, "exchange", {token = state.token, session = state.session,
-        snapshot = signature ~= state.snapshot_signature and snapshot or nil, events = events}, function(reply, reason)
+    local timeout = Exchange(inst, state, {token = state.token, session = state.session,
+        snapshot = changed and snapshot or nil, events = events}, size, function(reply, reason)
         state.http_timeout = nil
         if not inst:IsValid() or inst._my_friend_body ~= state then return end
         if not RelayAuthorized(inst, state) then return end
@@ -238,7 +288,7 @@ Poll = function(inst, state)
             end
             Log("Connected to local assistant.")
         end
-        state.failures, state.snapshot_signature = 0, signature
+        state.failures, state.snapshot_signature, state.sent_scene = 0, signature, scene_id
         if type(reply.playback) == "table" then for i = 1, math.min(40, #reply.playback) do
             local entry = reply.playback[i]
             if type(entry) == "table" and type(entry.action_id) == "string" then API.Playback(inst, entry.action_id, entry.status) end
@@ -380,6 +430,7 @@ function M.Connect(inst, player, code, relay, attempt, dedicated)
             if not state.dedicated and err ~= "pairing_code_mismatch" then Log("Pairing failed; check the local app and code.") end
             return
         end
+        state.scene_protocol = reply.scene_protocol == 1
         state.token = reply.token
         Poll(inst, state)
     end)

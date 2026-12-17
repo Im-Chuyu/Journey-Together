@@ -9,6 +9,7 @@ import time
 from .paths import data_dir, model_dir
 from .diagnostics import LOG
 from .windows_audio import default_microphone_muted
+from .speech_language import locale_tag, message_language, normalize_chinese, system_language
 
 
 def _microphone_error(mode):
@@ -19,8 +20,9 @@ def _microphone_error(mode):
 
 
 class WindowsVoice:
-    def __init__(self, language="zh-CN", preferences=None):
-        self.language = language
+    def __init__(self, language="auto", preferences=None):
+        self.override = None if language in (None, "", "auto") else language
+        self.mod_language = None
         self.lock = threading.Lock()
         self.speaker = None
         self.listener = None
@@ -30,6 +32,15 @@ class WindowsVoice:
         self.closed = False
         self.children = set()
         self.preferences = dict(preferences or {})
+
+    @property
+    def language(self):
+        return self.override or locale_tag(self.mod_language) or system_language()
+
+    def _transcript(self, result):
+        if result.get("status") == "recognized" and result.get("text"):
+            result["text"] = normalize_chinese(result["text"], self.language)
+        return result
 
     def configure(self, preferences):
         with self.lock:
@@ -44,7 +55,7 @@ class WindowsVoice:
         if not python.is_file() or not (model / "model.bin").is_file():
             raise ValueError("请先在助手设置中安装/准备离线识别。")
         command = [str(python), "-B", str(folder / "whisper_worker.py"), "--mode", mode,
-                   "--model", str(model), "--language", self.language.split("-")[0]]
+                   "--model", str(model), "--language", self.override.split("-")[0] if self.override else "auto"]
         return command
 
     def _listener_control(self, command):
@@ -111,7 +122,7 @@ class WindowsVoice:
             if result is None:
                 result = {"status": "error", "error": "录音进程未返回结果，请检查默认麦克风和语音引擎。"}
             LOG.info("voice_capture mode=hold status=%s", result.get("status"))
-            return result
+            return self._transcript(result)
         except (OSError, ValueError) as error:
             LOG.warning("voice_capture mode=hold error=%s", type(error).__name__)
             return {"status":"error","error":str(error)}
@@ -157,7 +168,7 @@ class WindowsVoice:
                 with self.lock:
                     audible = self.speaker is not None or time.monotonic() < self.suppress_until
                 if not audible or result.get("status") in {"error", "listening"}:
-                    callback(result)
+                    callback(self._transcript(result))
                 if result.get("status") == "error":
                     LOG.warning("voice_capture mode=continuous status=error")
                     return
@@ -187,7 +198,8 @@ class WindowsVoice:
         if os.name != "nt":
             return {"status": "error", "error": "本模块需要 Windows 的 System.Speech 组件"}
         command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
-                   str(Path(__file__).with_name("speech.ps1")), "-Mode", mode, "-Language", self.language]
+                   str(Path(__file__).with_name("speech.ps1")), "-Mode", mode, "-Language",
+                   message_language(text, self.language) if mode == "speak" and not self.override else self.language]
         if wave_path is not None:
             command.extend(["-WavePath", str(wave_path)])
         if mode == "recognize":
@@ -219,7 +231,7 @@ class WindowsVoice:
             payload = json.dumps(request, ensure_ascii=False).encode("utf-8") if text is not None else b""
             output, _ = child.communicate(payload, timeout=100 if mode == "speak" else 90 if mode == "recognize" and self.preferences.get("asr_backend") == "whisper" else 25)
             lines = output.decode("utf-8-sig", "replace").strip().splitlines()
-            return json.loads(lines[-1]) if lines else {"status": "error", "error": "语音进程未返回结果"}
+            return self._transcript(json.loads(lines[-1])) if lines else {"status": "error", "error": "语音进程未返回结果"}
         except (subprocess.TimeoutExpired, ValueError):
             child.kill(); child.communicate()
             return {"status": "error", "error": "语音处理失败或超时"}

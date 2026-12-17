@@ -22,7 +22,11 @@ try {
         $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
         $synth = [System.Speech.Synthesis.SpeechSynthesizer]::new()
         try {
-            $voice = @($synth.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -eq $Language })
+            $installed = @($synth.GetInstalledVoices() | Where-Object { $_.Enabled })
+            $voice = @($installed | Where-Object { $_.VoiceInfo.Culture.Name -eq $Language })
+            if ($voice.Count -eq 0) {
+                $voice = @($installed | Where-Object { $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq $Language.Split('-')[0] })
+            }
             if (-not [string]::IsNullOrWhiteSpace([string]$request.voice)) { $synth.SelectVoice([string]$request.voice) }
             elseif ($voice.Count -gt 0) { $synth.SelectVoice($voice[0].VoiceInfo.Name) }
             if ($null -ne $request.rate) { $synth.Rate = [int]$request.rate }
@@ -33,6 +37,13 @@ try {
         exit 0
     }
     $recognizerInfo = @($recognizers | Where-Object { $_.Culture.Name -eq $Language })
+    if ($recognizerInfo.Count -eq 0) {
+        $recognizerInfo = @($recognizers | Where-Object { $_.Culture.TwoLetterISOLanguageName -eq $Language.Split('-')[0] })
+    }
+    if ($recognizerInfo.Count -eq 0) {
+        $recognizerInfo = @($recognizers | Where-Object { $_.Culture.Name -eq (Get-UICulture).Name })
+    }
+    if ($recognizerInfo.Count -eq 0 -and $recognizers.Count -eq 1) { $recognizerInfo = $recognizers }
     if ($recognizerInfo.Count -eq 0) { throw "No installed recognizer for $Language. Install Windows speech language support." }
     $recognizer = [System.Speech.Recognition.SpeechRecognitionEngine]::new($recognizerInfo[0])
     try {

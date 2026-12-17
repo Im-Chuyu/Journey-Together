@@ -139,7 +139,9 @@ function M.Query(inst, state, args)
         end
         local result=require("my_friend_body_native").Query(inst,state,{item=args.item,position={x=point.x,z=point.z}})
         for _,action in ipairs(result~=nil and result.actions or {}) do
-            if args.action==nil or action.action==args.action then return true end
+            if args.action == nil or action.action == args.action
+                or args.action == "DEPLOY" and item:HasTag("tile_deploy")
+                    and action.action == "DEPLOY_TILEARRIVE" and action.mode == "POINT" then return true end
         end
         return false
     end

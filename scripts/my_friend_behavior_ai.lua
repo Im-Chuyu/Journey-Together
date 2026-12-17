@@ -142,7 +142,7 @@ local function FindClosest(inst, testfn)
     M.PruneExpiredEntries(inst._my_friend_collect_blocked, GetTime())
     local x, y, z, range = Policy.SearchOrigin(inst, M.COLLECT_RANGE)
     local closest, closestdist
-    local entities = TheSim:FindEntities(x, y, z, range, nil,
+    local entities = require("my_friend_discovery").Find(x, y, z, range, nil,
         COLLECT_CANT_TAGS, {"_inventoryitem", "pickable", "readyforharvest"})
     for _, item in ipairs(entities) do
         local key = item.GUID or item

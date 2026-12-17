@@ -1,3 +1,4 @@
+local Discovery = require("my_friend_discovery")
 local Policy = require("my_friend_policy")
 local Inventory = require("my_friend_inventory")
 local Dialogue = require("my_friend_dialogue")
@@ -48,19 +49,25 @@ local function CanPickUp(inst, book)
         and not book:HasAnyTag("INLIMBO", "burnt", "fire", "outofreach")
         and book.components.book ~= nil and Uses(book) > 0
         and inst:GetCurrentPlatform() == book:GetCurrentPlatform()
-        and Policy.InRange(inst, book)
+        and (Policy.InRange(inst, book) or inst:GetDistanceSqToInst(book) <= Wickerbottom.NEARBY_RANGE^2)
         and inst.components.inventory:CanAcceptCount(book, 1) >= 1
 end
 
 local function GroundBooks(inst, target)
-    local x, y, z, range = Policy.SearchOrigin(inst, 20)
-    local books = {}
-    for _, book in ipairs(TheSim:FindEntities(x, y, z, range, {"_inventoryitem"},
-        {"INLIMBO", "burnt", "fire"})) do
-        if (target == nil or book.prefab == target) and CanPickUp(inst, book) then
-            books[#books + 1] = book
+    local books, seen = {}, {}
+    local function Search(center)
+        local x, y, z = center.Transform:GetWorldPosition()
+        for _, book in ipairs(Discovery.Find(x, y, z, Wickerbottom.NEARBY_RANGE, {"_inventoryitem"},
+            {"INLIMBO", "burnt", "fire"})) do
+            if not seen[book] and (target == nil or book.prefab == target) and CanPickUp(inst, book) then
+                books[#books + 1] = book
+                seen[book] = true
+            end
         end
     end
+    Search(inst)
+    local leader = Policy.GetLeader(inst)
+    if leader ~= nil and inst:GetDistanceSqToInst(leader) <= Policy.ActivityRange(inst)^2 then Search(leader) end
     table.sort(books, function(a, b)
         if Uses(a) ~= Uses(b) then return Uses(a) > Uses(b) end
         return inst:GetDistanceSqToInst(a) < inst:GetDistanceSqToInst(b)
@@ -169,6 +176,7 @@ function M.GetReadAction(inst, command)
         local book = ground[1]
         if book ~= nil then
             local action = BufferedAction(inst, book, ACTIONS.PICKUP)
+            if not Policy.InRange(inst, book) then action._my_friend_gather_command = command end
             action._my_friend_dialogue_kind = "book_ground_pickup"
             action.validfn = function()
                 return inst._my_friend_command == command and CanPickUp(inst, book)

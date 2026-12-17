@@ -1,4 +1,7 @@
 """Provider-neutral tool descriptions. No model, SDK or executable model output."""
+import copy
+
+
 def field(kind, description="", **options):
     return {"type": kind, "description": description, **options}
 
@@ -9,14 +12,14 @@ MIX = field("array", "Exactly four ingredient prefab IDs per pot, repeated for r
 POSITION = field("object", "Game coordinates, not pixels or metres.", properties={
     "x": field("number"), "z": field("number")}, required=["x", "z"], additionalProperties=False)
 DEFINITIONS = [
-    ("query_batch", "Run up to 8 independent read-only queries in one game request, returning id/status/result/reason for each. Use the current inventory snapshot, then combine nearby items, accessible container contents, recipes and known-target native action checks. Nested operations are limited to observe/query_recipe/query_sites/query_actions/get_capabilities. No movement or world operations. Results may be limited/truncated; missing data in a limited result is unknown, not absence.", {
+    ("query_batch", "Combine up to 8 independent reads needed for the next stage only. Check each id/status/result/reason and act once prerequisites are known. Nested operations are limited to observe/query_recipe/query_sites/query_actions/get_capabilities. No movement or world operations. Results may be limited/truncated; missing data in a limited result is unknown, not absence.", {
         "queries": field("array",minItems=1,maxItems=8,items=field("object",properties={
             "id":field("string",maxLength=40), "skill":field("string",enum=["observe","query_recipe","query_sites","query_actions","get_capabilities"]),
             "arguments":field("object",additionalProperties=True)},required=["skill","arguments"],additionalProperties=False))}, ["queries"]),
-    ("execute_sequence", "Run decided steps locally, stopping at the first failure. Ordinary arguments can reference individual results such as $dig.drop.handle or $site.sites.1.position. A repeat block has id, for_each and steps; for_each is an explicit JSON array of values, never a string such as $site.sites. For a list of unknown length, query it first and build the array in the next call. Templates use $each or $each.field. Up to 40 values, 12 templates and 64 expanded steps, one repeat level. Read completed/failed_step and retry only unfinished work. World/role/follow/engage/delegated actions stay standalone.", {
+    ("execute_sequence", "Run only the next ready stage, stopping at the first failure. Collect supplies before a separate build or cook call. Keep dependent short steps together. Ordinary arguments can reference individual results such as $dig.drop.handle or $site.sites.1.position. A repeat block has id, for_each and steps; for_each is an explicit JSON array of values, never a string such as $site.sites. For a list of unknown length, query it first and build the array in the next call. Templates use $each or $each.field. Up to 40 values, 12 templates and 64 expanded steps, one repeat level. Read completed/failed_step and retry only unfinished work. World/role/follow/engage/delegated actions stay standalone.", {
         "steps": field("array", minItems=1, maxItems=64, items=field("object", properties={
             "id": field("string", maxLength=40, pattern="^[A-Za-z0-9_]+$"),
-            "skill": field("string", enum=["observe","query_recipe","query_sites","query_actions","get_capabilities","move_to","pickup","drop","transfer","equip","unequip","craft","work","eat","cook","use_item","interact","harvest","perform_action","pickup_many","work_many","dismount","emote","revive"]),
+            "skill": field("string", enum=["observe","query_recipe","query_sites","query_actions","get_capabilities","move_to","pickup","drop","transfer","move_items","equip","unequip","craft","work","eat","cook","use_item","interact","harvest","perform_action","pickup_many","work_many","dismount","emote","revive"]),
             "arguments": field("object", additionalProperties=True),
             "for_each": field("array", "List the iteration values in an array. Resolve variable-length query results before sending the sequence.", minItems=1, maxItems=40, items={}),
             "steps": field("array", minItems=1, maxItems=12, items=field("object", properties={
@@ -32,11 +35,11 @@ DEFINITIONS = [
             "ring": field("integer", minimum=3, maximum=40),
             "spacing": field("number", exclusiveMinimum=0), "rotation": field("number"), "tile": field("boolean")},
             additionalProperties=False)}, []),
-    ("query_actions", "Discover current native actions for item/target/point. A position can resolve a nearby scene target within 0.6. Crop seeds prefer open soil; use the exact hole handle from observe(scope=farm) for PLANTSOIL. INVENTORY=self-use; USEITEM=item on entity; EQUIPPED=hand item on entity, equip first; POINT=ground point; SCENE=world entity. Empty actions means this combination is currently unavailable.", {
+    ("query_actions", "Discover native actions. Omit mode to see alternatives. SCENE takes no item. A position can resolve a nearby scene target within 0.6. Crop seeds prefer open soil; use the exact hole handle from observe(scope=farm) for PLANTSOIL. INVENTORY=self-use; USEITEM=item on entity; EQUIPPED=hand item on entity, equip first; POINT=ground point; SCENE=world entity. Empty actions means this combination is currently unavailable.", {
         "item": HANDLE, "target": HANDLE, "position": POSITION,
         "mode": field("string", enum=["INVENTORY", "EQUIPPED", "USEITEM", "POINT", "SCENE"]),
         "right": field("boolean", "Default true; false queries left-click uses where applicable.")}, []),
-    ("perform_action", "Execute a native action with matching item/target/point/right. TILL uses POINT at a query_sites location and returns the new soil.handle. Crop seeds use PLANTSOIL in USEITEM mode with the exact open soil handle. Tree seeds and transplants use their native deploy action. Native availability, costs, cooldowns and role/PVP rules are rechecked. Native GIVE uses trader stack rules.", {
+    ("perform_action", "Use the returned action, mode and right setting. Use the item’s deploy_action as action, e.g. DEPLOY_TILEARRIVE with mode POINT. TILL uses POINT at a query_sites location and returns the new soil.handle. Crop seeds use PLANTSOIL in USEITEM mode with the exact open soil handle. Tree seeds and transplants use their native deploy action. Native availability, costs, cooldowns and role/PVP rules are rechecked. Native GIVE uses trader stack rules.", {
         "action": field("string", maxLength=80), "mode": field("string", enum=["INVENTORY", "EQUIPPED", "USEITEM", "POINT", "SCENE"]),
         "item": HANDLE, "target": HANDLE, "position": POSITION, "right": field("boolean")}, ["action", "mode"]),
     ("observe", "Live local scan. Use scope=scene with the intended work position and radius 4 to 8 to inspect objects around a site, including loose items, debris, walls, ground holes and other physical objects. Scene radius defaults to 8 and caps at 16; entities are limited to 32 units from the companion. area_clipped means part of the requested area is outside that range. scope=farm returns tile bounds, open holes and weed counts. target_type=weed finds all weeds; action=DIG limits it to diggable targets. Follow next_offset for more tiles or entities. Use target plus optional radius to refresh a handle. Containers support contents pagination.", {
@@ -54,8 +57,20 @@ DEFINITIONS = [
     ("character_skill", "Run an existing mod role action listed by get_capabilities.role.actions, reusing its original script. Supports Abigail modes/recall, role recipes/devices, bookshelf-aware reading, seasoning, lightning spear, Wortox heart operations and Wormwood carried medicine. Bookcases and Sisturns use the player's tile centre at the start of the command. If that site stays blocked, the tool returns placement_blocked. Availability and original conservation/cost rules still apply.", {
         "ability": field("string", maxLength=80), "recipe": field("string", maxLength=80),
         "food": HANDLE, "spice": HANDLE}, ["ability"]),
+    ("make", "首选。直接制作物品或建造一座建筑。游戏核对实时配方、科技、现有材料、可取用来源和落点，自动取料、精炼普通中间品、靠近科技站并制作。一次调用，不用先查配方。明确只取料用 collect_materials。烹饪用 cook。", {
+        "recipe": field("string", "准确配方代码，科学机器 researchlab，炼金引擎 researchlab2，暗影操控器 researchlab3。", minLength=1, maxLength=80),
+        "count": COUNT, "position": field("object", "仅建筑。指定后严格使用此点，省略时在伙伴附近选合法落点。",
+            properties=POSITION["properties"], required=["x","z"], additionalProperties=False),
+        "include_storage": field("boolean", "允许从附近可用容器取料时传 true，默认只用随身和地面物资。"),
+        "allow_stow": field("boolean", "允许在背包满时把非必需的普通散料放入附近可用储物箱，默认关闭。")}, ["recipe"]),
+    ("collect_materials", "单独执行取料阶段。已明确制作或料理目标时可直接用，游戏查配方并按缺额从地面和允许的来源逐项取料。只收集现成材料，不消耗、不制作。返回 materials.recipe、mix、missing 和实际 steps。缺中间品另行解决。仅查信息用 query_recipe。", {
+        "query": field("string", "配方名或代码，如 cookpot、meatballs。", minLength=1, maxLength=120),
+        "kind": field("string", enum=["craft", "cook"]), "count": COUNT,
+        "include_storage": field("boolean", "默认 false。允许取用附近容器时才设 true。指定某个箱子时改用 pickup。"),
+        "ingredients": MIX, "station": HANDLE}, ["query", "kind"]),
     ("query_recipe", "Read live craft/cook recipes. Craft returns costs, sources, technology, stations and placement. technology_status.permanently_unlocked is the saved recipe unlock; known and satisfied reflect current access. allows_permanent_unlock describes whether prototyping can record a lasting unlock; manufactured requires an active compatible station every time. Cook: count=pots; optional ingredients=four prefab IDs validates a per-pot mix before gathering. Returns mix, deficits, sources, unavailable and stations. valid_mix is recipe validity; materials_ready is carried supply for all pots. Explicit fresh jerky requires a player request. Estimated outputs are not actual production.", {
         "query": field("string", maxLength=120), "kind": field("string", enum=["craft", "cook"]),
+        "include_storage": field("boolean", "默认只查随身和地面材料。缺料时设 true，额外在可访问容器中找配方相关材料，回传来源和取物句柄。"),
         "station": field("string", "Optional observed cooking-station handle; only used for kind=cook."), "count": COUNT, "ingredients": MIX}, ["query"]),
     ("move_to", "Travel to one known handle, land/deck position, or named destination on this shard. Uses long land routes, deck walking and native hops. A boat handle means board; shore means disembark. For a water target handle, approach within distance from a reachable shore or deck. Positions must be walkable; open water has no walking route. Completion confirms actual arrival/surface. Boats must already be within jumping/interaction reach; no automatic sailing.", {
         "target": HANDLE, "position": POSITION, "destination": field("string", enum=["base", "speaker", "shore"]),
@@ -63,12 +78,18 @@ DEFINITIONS = [
         "distance": field("number", minimum=.3, maximum=12)}, []),
     ("pickup", "Take a loose item or an accessible container slot item. Call directly on a known item. Automatically approaches, including docks, decks and reachable native hops; floating items use native pickup reach. On no_surface_in_reach, no_boarding_point or boat_unreachable, refresh the target or change access before retrying. Default one from containers, whole loose stack; count requests an exact amount. Shared storage needs its physical opening as container. Backpacks equip and replace the old bag; heavy items use the carry controller.", {
         "target": HANDLE, "count": COUNT, "container": HANDLE}, ["target"]),
-    ("pickup_many", "Pick up multiple nearby loose stacks in one game-local job, then return actual totals and failures once. Automatic scans stay on the current platform; explicit targets can use the same shore and deck approaches as pickup. One initial scan; new drops need another batch. Heavy objects require individual pickup.", {
+    ("move_items", "按件数跨堆处理普通可堆叠物资。collect 从同平台地面捡取，deliver 从随身物品交给活人或箱子。游戏自动走近并拆堆。返回实际 count、remaining 和已处理的堆数 targets。指定具体物品、装备、保鲜度或箱内取物时用 pickup/transfer。", {
+        "mode": field("string", enum=["collect", "deliver"]),
+        "prefab": field("string", "精确种类代码，如 log（原木），不做子串匹配。", pattern="^[A-Za-z0-9_]+$", maxLength=80),
+        "count": COUNT,
+        "destination": field("string", "仅 deliver 必填。玩家用 snapshot.speaker.handle，箱子用可访问的实体句柄。"),
+        "radius": field("number", "仅 collect 可用，默认32。", minimum=1, maximum=32)}, ["mode","prefab","count"]),
+    ("pickup_many", "整批拾取地面物品，每堆全拿。限定数量用 move_items。只扫描一次，自动筛选限同平台，重物需单独 pickup。拾取后堆叠可能让旧句柄失效，交付时查当前 inventory。", {
         "targets": field("array", "Optional observed handles; omit to scan matching ground items once.", items=HANDLE, maxItems=100),
         "filter": field("string", "Name/prefab substring; empty selects all eligible ground items.", maxLength=120),
         "radius": field("number", minimum=1, maximum=32)}, []),
     ("drop", "Drop carried or worn items, optionally at position. Returns item_state with the actual ground handle/location. Backpacks retain contents and are released from automatic recovery. Use to hand over the ORIGINAL worn bag before picking up a replacement.", {"item": HANDLE, "count": COUNT, "position": POSITION}, ["item"]),
-    ("transfer", "Move carried storable items to a living player or accessible container, or from nested storage to snapshot.handle. Automatically approaches and opens/closes storage. Use revive for a ghost with a Telltale Heart; drop backpacks near the recipient. Check actual count/partial.", {"item": HANDLE, "destination": HANDLE, "count": COUNT}, ["item", "destination"]),
+    ("transfer", "从当前 inventory 按一个 item 句柄交给活人或可访问容器，默认1件。普通物资跨堆交付用 move_items。取出随身内层材料时 destination 用 snapshot.handle。背包用 drop，鬼魂救援用 revive。", {"item": HANDLE, "destination": HANDLE, "count": COUNT}, ["item", "destination"]),
     ("equip", "Equip an owned item; does not re-equip an already equipped item.", {"item": HANDLE}, ["item"]),
     ("unequip", "Remove the exact slot from inventory.slot or get_capabilities.equipment_slots, including supported extra slots. Backpacks may drop to ground under native rules.", {"slot": field("string", maxLength=80)}, ["slot"]),
     ("craft", "Craft using carried materials. Omit station by default; the game crafts locally when technology is satisfied and approaches a suitable nearby station when needed. A successful prototype of a learnable recipe unlocks future crafting. Recheck live technology for recipes that cannot be permanently learned. For buildings, auto prepares and places at an explicit position. mode=prepare spends materials and keeps one buffered build per recipe; mode=place uses it without more materials or local tech. On land the companion may try to clear an occupying player by walking, then rechecks the same point. placement_blocked preserves the prepared build and returns placement details. If player_occupies_site is true, ask the player to step aside before retrying that point. Use distinct points for multiple buildings. Deploy portable products separately.", {
@@ -79,7 +100,7 @@ DEFINITIONS = [
         "target": HANDLE, "action": field("string", enum=["CHOP", "MINE", "DIG", "HAMMER", "PICK", "HARVEST"]),
         "drop_prefab": field("string", "Expected native dropped prefab, e.g. dug_grass; only use a known output.", maxLength=80),
         "amount": COUNT}, ["target", "action"]),
-    ("work_many", "Work on nearby matching targets. Use CHOP with target_type=tree, or DIG with target_type=weed to remove weeds of any species. For a particular plot pass its observed targets. Counted jobs default to radius 32, stop on failure and report requested/targets/remaining. Without count, work over all discovered targets on a best-effort basis. Requires tools.", {
+    ("work_many", "Preferred for repeated work. Chop 20 trees in ONE call: action=CHOP, target_type=tree, count=20. The game finds targets, approaches and uses carried tools. DIG with target_type=weed removes weeds. For a particular plot pass its observed targets. Counted jobs default to radius 32. Check requested/targets/remaining even on failure; resume only remaining. Omitting count attempts ALL matches. HAMMER requires explicit targets.", {
         "targets": field("array", items=HANDLE, maxItems=100), "filter": field("string", maxLength=120),
         "count": COUNT, "target_type": field("string", enum=["tree", "weed"]),
         "radius": field("number", minimum=1, maximum=32),
@@ -129,6 +150,38 @@ TOOLS = [{"name": name, "description": description, "parameters": {
     "type": "object", "properties": properties, "required": required, "additionalProperties": False}}
     for name, description, properties, required in DEFINITIONS]
 NAMES = {tool["name"] for tool in TOOLS}
+
+
+def available_tools(allowed):
+    """Restrict nested options too when connected to an older game build."""
+    selected = []
+    for tool in TOOLS:
+        name = tool["name"]
+        if name not in allowed:
+            continue
+        if name in {"query_batch", "execute_sequence"} and allowed != NAMES:
+            tool = copy.deepcopy(tool)
+            key = "queries" if name == "query_batch" else "steps"
+            step = tool["parameters"]["properties"][key]["items"]["properties"]
+            names = [value for value in step["skill"]["enum"] if value in allowed]
+            if not names:
+                continue
+            step["skill"]["enum"] = names
+        selected.append(tool)
+    return selected
+
+
+_COMMON_DESCRIPTIONS = {HANDLE["description"], COUNT["description"], POSITION["description"]}
+
+
+def slim_schema(value):
+    """Keep validation constraints and action-specific guidance for both transports."""
+    if isinstance(value, dict):
+        return {key: slim_schema(item) for key, item in value.items()
+                if key != "description" or item and item not in _COMMON_DESCRIPTIONS}
+    if isinstance(value, list):
+        return [slim_schema(item) for item in value]
+    return value
 
 
 def compact_arguments(value):

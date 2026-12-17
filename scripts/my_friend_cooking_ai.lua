@@ -26,7 +26,7 @@ local COOKER_PRIORITY = {
 local function FindNearbyCooker(inst, food)
     local x, y, z = inst.Transform:GetWorldPosition()
     local best, bestscore, fuel_candidate, fuel_score
-    for _, source in ipairs(TheSim:FindEntities(x, y, z, 24, nil,
+    for _, source in ipairs(require("my_friend_discovery").Find(x, y, z, 24, nil,
         {"INLIMBO", "burnt"})) do
         if IsUsableCooker(source)
             and GetTime() >= ((inst._my_friend_cooking_blocked or {})[source.GUID] or 0) then

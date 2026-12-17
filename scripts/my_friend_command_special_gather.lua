@@ -33,7 +33,7 @@ local function Targets(inst, command, radius, predicate)
     local p = command.origin or command.player:GetPosition()
     local x, _, z = p:Get()
     local result = {}
-    for _, entity in ipairs(TheSim:FindEntities(x, 0, z, radius, nil,
+    for _, entity in ipairs(Discovery.Find(x, 0, z, radius, nil,
         {"INLIMBO", "burnt", "fire"})) do
         if predicate(entity) and entity:GetDistanceSqToPoint(p) <= radius * radius then
             result[#result + 1] = entity
@@ -118,7 +118,7 @@ local function RockFruit(inst, command)
         local Tidy = require("my_friend_tidy")
         local x, _, z = inst.Transform:GetWorldPosition()
         local best, distance
-        for _, chest in ipairs(TheSim:FindEntities(x, 0, z, 32, {"_container"},
+        for _, chest in ipairs(Discovery.Find(x, 0, z, 32, {"_container"},
             {"INLIMBO", "burnt", "fire", "fridge", "saltbox"})) do
             if chest.components.container ~= nil and chest.components.container.type == "chest"
                 and not chest:HasTag("backpack") then
@@ -181,7 +181,7 @@ local function BullKelp(inst, command)
         local Tidy = require("my_friend_tidy")
         local x, _, z = inst.Transform:GetWorldPosition()
         local best, distance
-        for _, fridge in ipairs(TheSim:FindEntities(x, 0, z, 32, {"_container"},
+        for _, fridge in ipairs(Discovery.Find(x, 0, z, 32, {"_container"},
             {"INLIMBO", "burnt", "fire"})) do
             if fridge:HasTag("fridge") and fridge.components.container ~= nil then
                 local d = DistSq(inst, fridge)
@@ -220,7 +220,7 @@ end
 local function DryMeat(inst, command)
     local p = command.origin or command.player:GetPosition()
     local x, _, z = p:Get()
-    local racks = TheSim:FindEntities(x, 0, z, 24, nil, {"INLIMBO", "burnt"})
+    local racks = Discovery.Find(x, 0, z, 24, nil, {"INLIMBO", "burnt"})
     table.sort(racks, function(a, b) return DistSq(inst, a) < DistSq(inst, b) end)
     for _, rack in ipairs(racks) do
         local dryer = rack.components ~= nil and rack.components.dryer or nil

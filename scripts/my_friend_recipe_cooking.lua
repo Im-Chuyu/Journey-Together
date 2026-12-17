@@ -185,7 +185,7 @@ local function Nearby(inst, origin)
     local cant = {"INLIMBO", "burnt", "fire"}
     local entities = base ~= nil and require("my_friend_discovery").Query(inst, "base_cookpots",
         "containers", x, y, z, Home.Radius(inst), {"structure"}, cant)
-        or TheSim:FindEntities(x, y, z, Pot.RANGE, nil, cant)
+        or require("my_friend_discovery").Find(x, y, z, Pot.RANGE, nil, cant)
     for _, entity in ipairs(entities) do
         if origin == nil then
             if Accessible(inst, entity) and (requested_cooker == nil or entity.prefab == requested_cooker) then

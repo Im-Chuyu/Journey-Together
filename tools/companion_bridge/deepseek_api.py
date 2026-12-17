@@ -3,32 +3,24 @@ import copy
 import http.client
 import json
 import math
-from pathlib import Path
 import re
 import socket
+import secrets
 import threading
+import time
 
+from .capabilities import slim_schema
 from .diagnostics import LOG
-from .model import context_data, validate_plan
+from .model import READS, model_instructions, bounded_speech, context_data, parse_decision, validate_plan, work_chat_prompt
 from .personas import instruction
+from .speech_language import reply_instruction
 
 MAX_RESPONSE = 2 * 1024 * 1024
 CONTEXT_BYTES = 20000
 RECEIPT_BYTES = 8000
-PLAN_SCHEMA = {"type": "object", "properties": {
-    "goal": {"type": "string"},
-    "constraints": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
-    "bindings": {"type": "object", "additionalProperties": {"type": "string"}},
-    "remaining": {"type": "array", "maxItems": 16, "items": {"type": "string"}}},
-    "additionalProperties": False}
 API_INSTRUCTIONS = """
-本次通过 API 原生工具行动，每轮一个顶层工具，arguments 按工具 Schema。多步用 execute_sequence，独立查询用 query_batch。
-
-行动前短话填顶层工具参数 _text，任务笔记填 _plan，沿用前文 plan 的字段与长度限制，完整更新或省略保留。这两个字段仅用于顶层工具参数，序列子步骤只含该步骤的游戏参数。
-
-聊天和收尾直接输出玩家可读短话。content、say.text 和 _text 均只填纯文本，不加 XML、HTML 或代码块。台词少于600 UTF-8字节，尽量100汉字内。最终文字或 say 会结束本轮，任务可推进时继续调用工具。静默用 say(text="",speak=false)。
-
-user 消息提供玩家原话和精简 snapshot。缺失的细节用定向查询取得。tool 消息续接同一轮，提供实际回执、任务笔记和快照增量。snapshot_update.set 替换同名字段，remove 删除字段，其余沿用前值。参数纠错也按 tool 回执处理。context_compacted 表示已用当前快照、原要求和执行摘要接续任务。details_limited 表示回执细节有省略，需要时按目标或更小范围复查。已执行的动作不要重新执行。
+用 API 原生工具，按 Schema 传参。每次一个动作或至多8个可批查的独立只读调用。接单短话填 _text，plan 填 _plan，两者只放顶层工具参数。聊天或收尾直接输出纯文本，台词去掉标签和代码块，静默用 say(text="",speak=false)。
+tool 消息续接原任务。snapshot_update.set 替换同名字段，remove 删除字段，其余沿用。context_compacted 表示从当前快照和执行摘要续接。details_limited 时按需补查。
 """
 
 
@@ -40,54 +32,28 @@ def byte_size(value):
     return len(packed(value).encode("utf-8"))
 
 
-def slim_schema(value):
-    if isinstance(value, dict):
-        return {key: slim_schema(item) for key, item in value.items()
-                if key != "description" or item and not item.startswith("Entity identity within this game connection.")}
-    if isinstance(value, list):
-        return [slim_schema(item) for item in value]
-    return value
-
-
-def compact_snapshot(snapshot):
-    snapshot = dict(snapshot)
-    environment = snapshot.get("environment")
-    if isinstance(environment, dict):
-        fields = ("handle", "name", "prefab", "position", "distance", "kind", "ghost", "health",
-                  "accessible", "count", "surface", "platform")
-        snapshot["environment"] = {
-            key: [{field: entity[field] for field in fields if field in entity} for entity in value[:4]
-                  if isinstance(entity, dict)] if isinstance(value, list) else value
-            for key, value in environment.items()}
-        snapshot["environment"]["limited"] = True
-    if isinstance(snapshot.get("inventory"), list):
-        snapshot["inventory"] = [{key: value for key, value in item.items()
-                                  if key not in {"position", "distance", "burnable", "building", "burning"}}
-                                 for item in snapshot["inventory"] if isinstance(item, dict)]
-    return snapshot
-
-
 def compact_receipt(receipt):
-    receipt = {key: value for key, value in receipt.items()
-               if key not in {"event_id", "request_id", "revision"}}
-    if byte_size(receipt) <= RECEIPT_BYTES:
-        return receipt
-
-    def shorten(value, breadth):
-        if isinstance(value, dict):
-            return {key: shorten(item, breadth) for key, item in value.items()}
-        if isinstance(value, list):
-            return [shorten(item, breadth) for item in value[:breadth]]
-        if isinstance(value, str):
-            return value[:350]
-        return value
-
-    for breadth in (12, 4):
-        reduced = shorten(receipt, breadth)
-        if byte_size(reduced) <= RECEIPT_BYTES:
-            return {**reduced, "details_limited": True}
-    return {**{key: value for key, value in receipt.items()
-               if key in {"skill", "status", "reason", "action_id"}}, "details_limited": True}
+    # The game has already paged explicit observations and container results.
+    # Preserve their exact handles, offsets and quantities, including batch queries.
+    result = {k: v for k, v in receipt.items() if k not in {"event_id", "request_id", "revision"}}
+    details = result.get("result")
+    if result.get("skill") not in ("execute_sequence", "collect_materials", "make") or not isinstance(details, dict):
+        return result
+    steps = details.get("steps")
+    if not isinstance(steps, list) or len(steps) < 2 or byte_size(result) <= RECEIPT_BYTES:
+        return result
+    # Retain the final step intact. Earlier effects also travel in execution.
+    start = len(steps) - 1
+    remaining = RECEIPT_BYTES - byte_size(steps[start])
+    while start > 0:
+        remaining -= byte_size(steps[start - 1])
+        if remaining < 0:
+            break
+        start -= 1
+    if start:
+        result["details_limited"] = True
+        result["result"] = {**details, "steps": steps[start:], "earlier_steps_omitted": True}
+    return result
 
 
 class ToolArgumentError(ValueError):
@@ -105,8 +71,13 @@ def field_path(path, key):
     return path + "." + key
 
 
-def validate(value, schema, path="arguments"):
+def validate(value, schema, path="arguments", references=None):
     """Validate before execution; include structural locations, never values."""
+    if references is not None and isinstance(value, str) and value.startswith("$"):
+        root = value[1:].split(".", 1)[0]
+        if root not in references or not (value == "$each" or re.fullmatch(r"\$\w+(?:\.\w+)+", value, re.ASCII)):
+            raise ToolArgumentError(path, "reference", "请引用已完成的前步字段，如 $dig.drop.handle，循环内可用 $each")
+        return  # The actual field and its type can only be resolved in the game.
     kind = schema.get("type")
     matches = {"object": isinstance(value, dict), "array": isinstance(value, list),
                "string": isinstance(value, str), "boolean": type(value) is bool,
@@ -124,16 +95,16 @@ def validate(value, schema, path="arguments"):
         for key, item in value.items():
             extra = schema.get("additionalProperties", True)
             if key in properties:
-                validate(item, properties[key], field_path(path, key))
+                validate(item, properties[key], field_path(path, key), references)
             elif extra is False:
                 raise ToolArgumentError(field_path(path, key), "unknown_field", "未知字段", sorted(properties))
             elif isinstance(extra, dict):
-                validate(item, extra, path + ".<entry>")
+                validate(item, extra, path + ".<entry>", references)
     elif isinstance(value, list):
         if not schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", math.inf):
             raise ToolArgumentError(path, "array_length", "列表长度不符合Schema")
         for index, item in enumerate(value, 1):
-            validate(item, schema.get("items", {}), f"{path}[{index}]")
+            validate(item, schema.get("items", {}), f"{path}[{index}]", references)
     elif isinstance(value, str):
         if not schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", math.inf):
             raise ToolArgumentError(path, "string_length", "文字长度不符合Schema")
@@ -146,13 +117,91 @@ def validate(value, schema, path="arguments"):
             raise ToolArgumentError(path, "number_range", "数值超出范围")
 
 
+def validate_options(name, args, path):
+    """Check mutually exclusive selectors before queuing any physical action."""
+    if name == "collect_materials" and args.get("kind") == "craft" and ("station" in args or "ingredients" in args):
+        raise ToolArgumentError(path, "recipe", "制作取料不传 station 或 ingredients，只有料理取料需要这两个可选字段")
+    if name == "work_many" and args.get("action") == "HAMMER" and not args.get("targets"):
+        raise ToolArgumentError(path, "target", "拆除必须指定 targets 句柄，单个目标用 work")
+    if name == "move_items":
+        if args.get("mode") == "deliver" and (not args.get("destination") or "radius" in args):
+            raise ToolArgumentError(path, "destination", "deliver 必填 destination 句柄，省略 radius")
+        if args.get("mode") == "collect" and "destination" in args:
+            raise ToolArgumentError(path, "destination", "collect 只从地面捡到身上，请另一步 deliver")
+    elif name == "move_to" and sum(k in args for k in ("position", "destination", "target")) != 1:
+        raise ToolArgumentError(path, "destination", "请只指定一个 position、destination 或 target")
+    elif name == "query_sites":
+        if ("item" in args) == ("recipe" in args):
+            raise ToolArgumentError(path, "site", "请指定建筑 recipe 或随身 item，二选一")
+        if args.get("exact") is True and ("position" not in args or "layout" in args):
+            raise ToolArgumentError(path, "site", "exact=true 需要 position 且不能同时传 layout")
+    elif name == "observe":
+        scope = args.get("scope", "nearby")
+        if isinstance(scope, str) and scope.startswith("$"):
+            return
+        if "target" in args and set(args) - {"target", "radius"}:
+            raise ToolArgumentError(path, "scope", "单个 target 只能搭配 radius")
+        if "position" in args and scope != "scene":
+            raise ToolArgumentError(path, "scope", "指定 position 需要 scope=scene")
+        if "container" in args and scope != "containers":
+            raise ToolArgumentError(path, "scope", "指定 container 需要 scope=containers")
+        if "contents_offset" in args and ("container" not in args or not args.get("contents")):
+            raise ToolArgumentError(path, "scope", "内容续页需要 container 和 contents=true")
+        if ("action" in args or "target_type" in args) and scope not in ("nearby", "all", "scene"):
+            raise ToolArgumentError(path, "scope", "劳动筛选可省略 scope，或用 nearby、all、scene")
+
+
+def validate_composition(name, arguments, schemas):
+    """Preflight every concrete step before the first one can change the world."""
+    sequence = name == "execute_sequence"
+    key = "steps" if sequence else "queries"
+    allowed = schemas[name]["properties"][key]["items"]["properties"]["skill"]["enum"]
+    seen = set()
+
+    def check(step, path, refs):
+        skill = step.get("skill")
+        if skill not in allowed or skill not in schemas:
+            raise ToolArgumentError(path + ".skill", "step_skill", "子步骤缺少可用工具", allowed)
+        schema = schemas[skill]
+        fields = {k: v for k, v in schema["properties"].items() if k not in {"_text", "_plan"}}
+        validate(step.get("arguments", {}), {**schema, "properties": fields}, path + ".arguments", refs)
+        validate_options(skill, step.get("arguments", {}), path + ".arguments")
+
+    for i, step in enumerate(arguments[key], 1):
+        path = f"{name}.arguments.{key}[{i}]"
+        identifier = step.get("id", str(i))
+        if sequence and ("steps" in step or "for_each" in step):
+            if set(step) != {"id", "for_each", "steps"}:
+                raise ToolArgumentError(path, "repeat", "循环块应且只应包含 id、for_each 和 steps")
+            templates = step["steps"]
+            if len(seen) + len(templates) * len(step["for_each"]) > 64:
+                raise ToolArgumentError(path, "repeat", "展开后最多64步，请分批执行")
+            refs = seen | {"each"}
+            for j, template in enumerate(templates, 1):
+                child_path = f"{path}.steps[{j}]"
+                check(template, child_path, refs)
+                label = template["id"]
+                refs.add(label)
+                for n in range(1, len(step["for_each"]) + 1):
+                    expanded = f"{identifier}_{n}_{label}"
+                    if expanded in seen or not re.fullmatch(r"[A-Za-z0-9_]{1,40}", expanded):
+                        raise ToolArgumentError(child_path + ".id", "step_id", "展开后的步骤 ID 重复、过长或格式不正确")
+                    seen.add(expanded)
+        else:
+            if identifier in seen or sequence and len(seen) >= 64:
+                raise ToolArgumentError(path, "step_id", "步骤 ID 重复或展开后超过64步")
+            check(step, path, seen if sequence else None)
+            seen.add(identifier)
+
+
 def native_tools(tools):
     result = []
     for tool in tools:
         function = slim_schema(tool)
         function["parameters"]["properties"].update({
-            "_text": {"type": "string"},
-            "_plan": copy.deepcopy(PLAN_SCHEMA)})
+            "_text": {"type": "string", "maxLength": 180},
+            # Shared format in the system message; validate_plan enforces it locally.
+            "_plan": {"type": "object"}})
         result.append({"type": "function", "function": function})
     return result
 
@@ -163,14 +212,12 @@ def speech(value):
     if isinstance(value, str):
         value = re.sub(r"(?:\\)?</?(?:say|text|speak|response|assistant)\s*>", "", value,
                        flags=re.IGNORECASE).strip()
-    if not isinstance(value, str) or len(value.encode("utf-8")) > 600:
-        raise ValueError("模型台词超过600 UTF-8字节或格式错误。")
-    return value
+    return bounded_speech(value)
 
 
 class DeepSeekAPIAdapter:
     diagnostics_kind = "api"
-    max_turn_rounds = 12
+    supports_work_chat = True
 
     def __init__(self, config):
         if not config.get("api_key"):
@@ -187,6 +234,7 @@ class DeepSeekAPIAdapter:
         self.pending = None
         self.request_count = self.prompt_tokens = self.completion_tokens = 0
         self.last_prompt_tokens = self.last_completion_tokens = 0
+        self.last_cache_hit = None
         self.turn_id = None
 
     def _post(self, payload, cancelled):
@@ -237,7 +285,29 @@ class DeepSeekAPIAdapter:
                 raise ValueError("request_superseded")
         raise ValueError("API请求失败。")
 
+    def _work_chat(self, context):
+        # Keep the outstanding native tool call, reasoning and scene untouched.
+        nonce = secrets.token_hex(12)
+        with self.lock:
+            cancelled = self.cancelled
+        payload = {"model": self.config["model"], "stream": False, "max_tokens": 512,
+                   "thinking": {"type": "disabled"},
+                   "messages": [{"role": "user", "content": work_chat_prompt(context, nonce)}]}
+        response = self._post(payload, cancelled)
+        self._record_usage(response, cancelled)
+        choices = response.get("choices")
+        if not choices or choices[0].get("finish_reason") != "stop":
+            raise ValueError("工作中的对话未完成")
+        message = choices[0].get("message") or {}
+        if message.get("role") != "assistant" or message.get("tool_calls"):
+            raise ValueError("工作中的对话不能直接调用工具")
+        reply = parse_decision(message.get("content"), nonce)
+        reply["text"] = speech(reply.get("text"))
+        return reply
+
     def decide(self, context):
+        if context.get("input_kind") == "work_chat":
+            return self._work_chat(context)
         if context.get("input_kind") == "ambient" and not self.ambient_enabled:
             return {}
         tools = native_tools(context.get("tools", []))
@@ -255,8 +325,9 @@ class DeepSeekAPIAdapter:
         # API tools carry their schemas; previous receipts are already tool messages.
         data.pop("tools", None)
         data.pop("results", None)
-        snapshot = data["snapshot"] = compact_snapshot(data["snapshot"])
+        snapshot = data["snapshot"]
         execution = data.pop("execution")
+        latest = compact_receipt(receipts[-1]) if receipts else None
         if pending:
             if not receipts or receipts[-1].get("skill") != pending["function"]["name"]:
                 raise ValueError("API工具回执与当前任务不一致，已停止。")
@@ -266,24 +337,43 @@ class DeepSeekAPIAdapter:
                 "set": {key: value for key, value in snapshot.items() if key not in previous_snapshot or value != previous_snapshot[key]},
                 "remove": [key for key in previous_snapshot if key not in snapshot],
             }
-            messages.append({"role": "tool", "tool_call_id": pending["id"],
-                             "content": packed({**compact_receipt(receipts[-1]), **update})})
-        if not pending or len(messages) >= 10 or byte_size(messages) > CONTEXT_BYTES:
-            common = Path(__file__).with_name("model_instructions.md").read_text(encoding="utf-8")
-            common = common.split("\n只输出一个JSON", 1)[0]
-            messages = [{"role": "system", "content": common + "\n" + API_INSTRUCTIONS
-                         + "\n当前角色语气：\n" + instruction(snapshot)}]
+            if "parallel" in pending:
+                # Map by our query IDs. Never attribute one tool's result to another.
+                rows = (latest.get("result") or {}).get("results") or []
+                by_id = {row["id"]: row for row in rows if isinstance(row, dict) and "id" in row}
+                for index, call in enumerate(pending["parallel"], 1):
+                    name = call["function"]["name"]
+                    row = by_id.get(str(index))
+                    if not row or row.get("skill") != name:
+                        row = {"skill": name, "status": "failed", "reason": latest.get("reason") or "missing_query_result"}
+                    fields = update if index == len(pending["parallel"]) else {}
+                    messages.append({"role": "tool", "tool_call_id": call["id"],
+                                     "content": packed({**row, **fields, "details_limited": latest.get("details_limited", False)})})
+            else:
+                messages.append({"role": "tool", "tool_call_id": pending["id"],
+                                 "content": packed({**latest, **update})})
+        # The fixed instructions are sent on either path. Budget only the
+        # changing messages so a normal tool reply doesn't force a reset.
+        omitted = latest and isinstance(latest.get("result"), dict) and latest["result"].get("earlier_steps_omitted")
+        if not pending or omitted or context.get("finish_only") or len(messages) >= 10 or byte_size(messages[2:]) > CONTEXT_BYTES:
+            messages = [{"role": "system", "content": model_instructions() + "\n" + API_INSTRUCTIONS
+                         + "\n当前角色语气：\n" + instruction(snapshot) + "\n" + reply_instruction(context)}]
             data["history"] = [{**entry, **{key: entry[key][:240] for key in ("user", "assistant")
                                            if isinstance(entry.get(key), str)}}
                                for entry in data["history"][-4:]]
             if receipts:
                 data["context_compacted"] = True
-                data["results"] = [compact_receipt(receipts[-1])]
+                data["results"] = [latest]
                 data["execution"] = execution
-                if byte_size(data) > CONTEXT_BYTES:
+                if len(receipts) > 1 and receipts[-2].get("skill") in {"observe", "query_recipe", "query_sites", "query_batch", "query_actions"}:
+                    previous = compact_receipt(receipts[-2])
+                    if byte_size(previous) <= 4000:
+                        data["results"].insert(0, previous)
+                if byte_size({k: v for k, v in data.items() if k != "snapshot"}) > CONTEXT_BYTES:
                     data["execution"] = {**execution, "completed_actions": execution["completed_actions"][-12:],
                                          "limited": True}
                     data["history"] = []
+                LOG.info("api_context_rebuilt kept_receipts=%d", len(data["results"]))
             messages.append({"role": "user", "content": packed(data)})
         payload = {"model": self.config["model"], "messages": messages, "stream": False,
                    "max_tokens": self.config["max_tokens"],
@@ -298,6 +388,7 @@ class DeepSeekAPIAdapter:
                 if cancelled.is_set() or self.closed:
                     raise ValueError("request_superseded")
             payload["messages"] = messages
+            started = time.monotonic()
             response = self._post(payload, cancelled)
             self._record_usage(response, cancelled)
             try:
@@ -308,14 +399,16 @@ class DeepSeekAPIAdapter:
                 if repair:
                     raise
                 message = response["choices"][0]["message"]
-                call = message["tool_calls"][0]
                 messages = messages + [self._saved_message(message), {
-                    "role": "tool", "tool_call_id": call["id"],
+                    "role": "tool", "tool_call_id": message["tool_calls"][0]["id"],
                     "content": json.dumps({
                         "status": "failed", "executed": False, "reason": "invalid_tool_arguments", "detail": str(error),
                         "correction": "依据错误位置和本轮 Schema 修正这次尚未执行的调用。保留数量、区域和物品限制，"
                                       "只续接未完成部分。_text/_plan 仅放顶层工具参数。参数仍未知时先做定向查询。",
                     }, ensure_ascii=False)}]
+                for call in message["tool_calls"][1:]:
+                    messages.append({"role": "tool", "tool_call_id": call["id"],
+                                     "content": packed({"status": "failed", "executed": False, "reason": "batch_rejected"})})
                 continue
             with self.lock:
                 if cancelled.is_set() or self.closed:
@@ -324,7 +417,7 @@ class DeepSeekAPIAdapter:
                 self.last_snapshot = copy.deepcopy(snapshot)
                 self.pending = pending
                 self.turn_id = turn_id
-            LOG.info("api_response skill=%s", decision.get("skill", "chat"))
+            LOG.info("api_response skill=%s elapsed_seconds=%.1f", decision.get("skill", "chat"), time.monotonic() - started)
             return decision
 
     def _saved_message(self, message):
@@ -339,6 +432,8 @@ class DeepSeekAPIAdapter:
         with self.lock:
             if cancelled.is_set() or self.closed:
                 raise ValueError("request_superseded")
+            hit = usage.get("prompt_cache_hit_tokens") if isinstance(usage, dict) else None
+            self.last_cache_hit = hit if type(hit) is int and hit >= 0 else None
             for field in ("prompt_tokens", "completion_tokens"):
                 value = usage.get(field) if isinstance(usage, dict) else None
                 if type(value) is int and value >= 0:
@@ -366,8 +461,12 @@ class DeepSeekAPIAdapter:
         decision = {}
         pending = None
         if calls:
-            if not isinstance(calls, list) or len(calls) != 1:
-                raise ValueError("API一次返回了多个工具，未执行；请重试并使用组合序列。")
+            if context.get("action_only") and not context.get("finish_only") and len(calls) <= 8 and all(
+                    isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"] and c.get("type") == "function"
+                    and isinstance(c.get("function"), dict) and c["function"].get("name") in READS for c in calls):
+                raise ToolArgumentError("tool_calls", "read_loop", "本次查询未执行。请按现有回执做可行的下一步或说明当前缺口")
+            if len(calls) > 1:
+                return self._parallel_queries(calls, message, schemas)
             call = calls[0]
             function = call.get("function", {}) if isinstance(call, dict) else {}
             name = function.get("name") if isinstance(function, dict) else None
@@ -379,17 +478,22 @@ class DeepSeekAPIAdapter:
             try:
                 arguments = json.loads(raw)
             except ValueError:
-                raise ValueError("API工具参数不是有效JSON。") from None
+                raise ToolArgumentError(name + ".arguments", "json", "工具参数必须是有效的JSON对象") from None
+            if isinstance(arguments, dict):
+                for key in ("_text", "text") if name == "say" else ("_text",):
+                    if isinstance(arguments.get(key), str):
+                        arguments[key] = speech(arguments[key])
             validate(arguments, schemas[name], name + ".arguments")
-            if name == "say" and "text" in arguments:
-                arguments["text"] = speech(arguments["text"])
+            if name in {"query_batch", "execute_sequence"}:
+                validate_composition(name, arguments, schemas)
             plan = arguments.pop("_plan", None)
             if plan is not None:
                 try:
                     decision["plan"] = validate_plan(plan)
                 except ValueError:
                     raise ToolArgumentError(name + ".arguments._plan", "plan", "任务笔记不符合Schema或长度限制") from None
-            text = speech(arguments.pop("_text", None) or message.get("content"))
+            text = arguments.pop("_text", None)
+            validate_options(name, arguments, name + ".arguments")
             if text:
                 decision["text"] = text
             decision.update(skill=name, arguments=arguments)
@@ -403,9 +507,48 @@ class DeepSeekAPIAdapter:
                 decision["text"] = text
         return decision, pending, message
 
+    def _parallel_queries(self, calls, message, schemas):
+        if len(calls) > 8 or "query_batch" not in schemas:
+            raise ValueError("本轮只支持最多8个独立查询，未执行。")
+        allowed = schemas["query_batch"]["properties"]["queries"]["items"]["properties"]["skill"]["enum"]
+        ids = set()
+        for call in calls:
+            fn = call.get("function") if isinstance(call, dict) else None
+            name = fn.get("name") if isinstance(fn, dict) else None
+            if (not isinstance(name, str) or name not in schemas or call.get("type") != "function"
+                    or not isinstance(call.get("id"), str) or not call["id"] or call["id"] in ids):
+                raise ValueError("并列工具未授权或调用编号无效，未执行。")
+            ids.add(call["id"])
+        queries = []
+        decision = {"skill": "query_batch", "arguments": {"queries": queries}}
+        for index, call in enumerate(calls, 1):
+            fn = call["function"]
+            name, raw = fn["name"], fn.get("arguments")
+            if name not in allowed:
+                raise ToolArgumentError("tool_calls", "mixed_actions", "只允许并列只读查询。动作请改用一次 execute_sequence 或单个工具")
+            try:
+                args = json.loads(raw) if isinstance(raw, str) else None
+            except ValueError:
+                args = None
+            path = f"tool_calls[{index}].{name}.arguments"
+            if isinstance(args, dict):
+                args.pop("_text", None)
+            validate(args, schemas[name], path)
+            validate_options(name, {k: v for k, v in args.items() if k not in {"_text", "_plan"}}, path)
+            if "_plan" in args:
+                try:
+                    decision["plan"] = validate_plan(args.pop("_plan"))
+                except ValueError:
+                    raise ToolArgumentError(path + "._plan", "plan", "任务笔记格式不正确") from None
+            queries.append({"id": str(index), "skill": name, "arguments": args})
+        if len(json.dumps(decision["arguments"], ensure_ascii=False).encode()) > 7000:
+            raise ToolArgumentError("tool_calls", "size", "本批查询超过7000字节，请拆成更小的批次")
+        return decision, {"function": {"name": "query_batch"}, "parallel": calls}, message
+
     def diagnostics(self):
         with self.lock:
             return {"requests": self.request_count, "prompt_tokens": self.prompt_tokens,
+                    "last_cache_hit": self.last_cache_hit,
                     "completion_tokens": self.completion_tokens, "last_prompt_tokens": self.last_prompt_tokens,
                     "last_completion_tokens": self.last_completion_tokens, "pending": self.connection is not None}
 

@@ -1,9 +1,10 @@
 -- Bounded read batches and sequential body jobs. No scripts or world operations.
 local Observation=require("my_friend_body_observation")
 local M={}
+local Batch = require("my_friend_body_batch")
 local READ={observe=true,query_recipe=true,query_sites=true,query_actions=true,get_capabilities=true}
 local WRITE={move_to=true,pickup=true,drop=true,transfer=true,equip=true,unequip=true,craft=true,work=true,
-    eat=true,cook=true,use_item=true,interact=true,harvest=true,perform_action=true,pickup_many=true,work_many=true,
+    eat=true,cook=true,use_item=true,interact=true,harvest=true,perform_action=true,pickup_many=true,work_many=true,move_items=true,
     dismount=true,emote=true,revive=true}
 local function API()return require("my_friend_body_api")end
 local function Copy(value)
@@ -133,16 +134,23 @@ function M.Result(job)
         local result=Limit(record.result,budget)
         local omitted=record.result~=nil and result==nil
         if omitted then
-            result={details_omitted=true,recipe=record.result.recipe,count=record.result.count,
-                operations=record.result.operations,produced=record.result.produced,partial=record.result.partial}
+            result={details_omitted=true,prefab=record.result.prefab,mode=record.result.mode,recipe=record.result.recipe,count=record.result.count,
+                operations=record.result.operations,produced=record.result.produced,partial=record.result.partial,
+                requested=record.result.requested,targets=record.result.targets,remaining=record.result.remaining,
+                work_units=record.result.work_units,action=record.result.action,target_type=record.result.target_type}
         end
         steps[#steps+1]={id=record.id,skill=record.skill,status=record.status,reason=record.reason,result=result,
             arguments=record.arguments~=nil and Limit(record.arguments,math.min(350,math.floor(4000/math.max(1,#records)))) or nil}
     end
-    return {steps=steps,completed=job.completed or 0,total=job.steps~=nil and #job.steps or job.total,
+    local child = job.child
+    local current = child ~= nil and {skill=child.skill,progress=child.progress,stage=child.stage} or nil
+    if child ~= nil and child.queue ~= nil and Batch.SKILLS[child.skill] then
+        current.result = Batch.PartialResult(child)
+    end
+    return {steps=steps,materials=job.materials,goal=job.goal,completed=job.completed or 0,total=job.steps~=nil and #job.steps or job.total,
         failed_step=job.failed_step,pending_step=job.child~=nil and job.steps[job.index].id or nil,
-        in_progress=job.child~=nil and {skill=job.child.skill,progress=job.child.progress,stage=job.child.stage} or nil,
-        partial=job.child~=nil or job.failed_step~=nil,
+        in_progress=current,
+        partial=job.child~=nil or job.failed_step~=nil or (job.completed or 0)<(job.total or 0),
         failed_arguments=job.failed_step~=nil and records[#records]~=nil and records[#records].arguments or nil}
 end
 function M.Validate(args)
@@ -197,10 +205,8 @@ function M.Validate(args)
     end
     return true
 end
-function M.Prepare(inst,state,job)
-    local ok,reason=M.Validate(job.args)
-    if not ok then return false,reason end
-    job.steps,job.records,job.by_id,job.index,job.completed,job.pins=job.args.steps,{},{},0,0,{}
+function M.StartSteps(state, job, steps)
+    job.steps,job.records,job.by_id,job.index,job.completed,job.pins=steps,{},{},0,0,{}
     job.total=#job.steps
     local function Pin(value)
         if type(value)=="table"then for _,v in pairs(value)do Pin(v)end
@@ -216,6 +222,45 @@ function M.Prepare(inst,state,job)
     end
     return true
 end
+function M.Prepare(inst,state,job)
+    local ok,reason=M.Validate(job.args)
+    if not ok then return false,reason end
+    return M.StartSteps(state, job, job.args.steps)
+end
+
+-- A short, standalone material run. Only the live recipe planner can select
+-- sources. No arbitrary steps, placement or consumption are accepted here.
+local function StartMaterials(inst, state, job)
+    local args = job.args
+    local ok, plan, why = pcall(require("my_friend_body_recipes").Query, inst, state, args)
+    if not ok or not plan then
+        API().Finish(inst, job, "failed", nil, not ok and "query_failed" or why)
+        return false
+    end
+    if plan.pending and GetTime() - job.material_start < 5 then return false end
+    if not plan.recipe or plan.pending or plan.valid_mix == false then
+        API().Finish(inst, job, "failed", plan, plan.reason or "recipe_unavailable")
+        return false
+    end
+    local steps, needed = {}, {}
+    for _, item in ipairs(plan.ingredients or {}) do
+        if item.missing > 0 then needed[item.prefab] = item.missing end
+    end
+    job.materials = {kind = plan.kind, recipe = plan.recipe, count = args.count or 1, mix = plan.mix,
+        missing = needed, storage_checked = plan.storage_checked}
+    for _, source in ipairs(plan.sources or {}) do
+        local count = math.min(source.count, 40)
+        local transfer = source.skill == "transfer"
+        local params = transfer and {item=source.item, destination=source.destination, count=count}
+            or {target=source.item, container=source.container, count=count}
+        if count > 0 and #steps < 64 and source.item ~= nil then
+            steps[#steps + 1] = {id="take_" .. (#steps + 1), skill=transfer and "transfer" or "pickup",
+                arguments=params, prefab=source.prefab}
+        end
+    end
+    return M.StartSteps(state, job, steps)
+end
+
 local function Resolve(job,value)
     if type(value)=="table"then
         local out={};for key,v in pairs(value)do local resolved,reason=Resolve(job,v);if reason then return nil,reason end;out[key]=resolved end
@@ -239,6 +284,11 @@ function M.FinishChild(inst,child,status,result,reason)
     local step=parent.steps[parent.index]
     if status == "completed" and result ~= nil and result.partial and type(result.remaining) == "number"
         and result.remaining > 0 then status, reason = "failed", "quantity_incomplete" end
+    if parent.materials ~= nil and step.prefab and result ~= nil and result.count ~= nil then
+        local missing = parent.materials.missing
+        local left = (missing[step.prefab] or 0) - result.count
+        missing[step.prefab] = left > 0 and left or nil
+    end
     parent.records[#parent.records+1]={id=step.id,skill=child.skill,status=status,result=result,reason=reason,arguments=Copy(child.args)}
     parent.by_id[step.id]=parent.records[#parent.records]
     local function Pin(value)
@@ -257,14 +307,35 @@ function M.FinishChild(inst,child,status,result,reason)
     end
 end
 function M.GetAction(inst,state,job)
+    if job.skill == "collect_materials" and job.steps == nil then
+        job.material_start = job.material_start or GetTime()
+        if not StartMaterials(inst, state, job) then return end
+    end
     if job.child~=nil then
         local child=job.child
-        if child.skill=="pickup_many" or child.skill=="work_many"then return require("my_friend_body_batch").GetAction(inst,state,child)end
+        if Batch.SKILLS[child.skill]then return Batch.GetAction(inst,state,child)end
         return child.action or require("my_friend_body_actions").GetAction(inst,state,child)
     end
     job.index=job.index+1
     local step=job.steps[job.index]
-    if step==nil then API().Finish(inst,job,"completed",M.Result(job));return end
+    if step == nil then
+        local result = M.Result(job)
+        if job.materials ~= nil and next(job.materials.missing) ~= nil then
+            result.partial = true
+            API().Finish(inst, job, "failed", result, "missing_materials")
+        else
+            API().Finish(inst, job, "completed", result)
+        end
+        return
+    end
+    if job.goal and job.args.allow_stow == true and step.skill == "pickup" and not step.checked_room and #job.steps < 64 then
+        step.checked_room = true
+        local ok, extra = pcall(require("my_friend_body_make").RoomStep, inst, state, job, step)
+        if ok and extra then
+            table.insert(job.steps, job.index, extra)
+            step, job.total = extra, #job.steps
+        end
+    end
     local args,reason=Resolve(job,step.arguments or {})
     job.stage="step:"..step.id
     if args==nil then
@@ -272,8 +343,17 @@ function M.GetAction(inst,state,job)
         M.FinishChild(inst,job.child,"failed",nil,reason);return
     end
     local child={id=job.id,request_id=job.request_id,parent=job,skill=step.skill,args=args,status="running",
+        material_prefab=step.prefab, stowing=job.goal and step.stow,
         origin=inst:GetPosition(),deadline=job.deadline,issuer=job.issuer}
     job.child=child
+    if step.prefab and (job.materials or job.goal) then
+        local item = Observation.Resolve(state, args.target or args.item)
+        if item == nil or item.prefab ~= step.prefab or item:HasTag("heavy")
+            or args.container ~= nil and not job.args.include_storage then
+            M.FinishChild(inst, child, "failed", nil, "item_moved")
+            return
+        end
+    end
     if READ[step.skill]then
         local ok,result,why=pcall(Read,inst,state,step.skill,args)
         local no_site = ok and result ~= nil and step.skill == "query_sites" and #result.sites == 0

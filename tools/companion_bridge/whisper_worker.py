@@ -18,7 +18,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=("prepare", "check", "recognize", "hold", "continuous", "wave"), required=True)
     parser.add_argument("--model", required=True)
-    parser.add_argument("--language", default="zh")
+    parser.add_argument("--language", default="auto")
     parser.add_argument("--wave")
     args = parser.parse_args()
     if args.mode == "prepare":
@@ -59,11 +59,11 @@ def main():
         if model is None:
             from faster_whisper import WhisperModel
             model = WhisperModel(str(model_path), device="cpu", compute_type="int8", cpu_threads=4, local_files_only=True)
-        segments, _ = model.transcribe(audio, language=args.language, beam_size=5,
+        segments, info = model.transcribe(audio, language=None if args.language == "auto" else args.language, beam_size=5,
             vad_filter=True, condition_on_previous_text=False)
         segments = list(segments)
         text = "".join(s.text for s in segments if s.no_speech_prob < .6).strip()
-        emit(status="recognized" if text else "no_speech", text=text, backend="whisper")
+        emit(status="recognized" if text else "no_speech", text=text, backend="whisper", language=info.language)
 
     if args.mode == "wave":
         if not args.wave:

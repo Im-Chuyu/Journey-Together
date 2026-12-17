@@ -42,7 +42,7 @@ local function FindStatue(inst, command)
     local origin = command.origin or command.player:GetPosition()
     local x, _, z = origin:Get()
     local best, distance
-    for _, entity in ipairs(TheSim:FindEntities(x, 0, z, 32, nil,
+    for _, entity in ipairs(require("my_friend_discovery").Find(x, 0, z, 32, nil,
         {"INLIMBO", "burnt", "fire"})) do
         if CanPickUp(inst, entity)
             and not require("my_friend_navigation").IsBlocked(inst, entity:GetPosition()) then

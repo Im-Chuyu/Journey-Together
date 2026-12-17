@@ -7,7 +7,7 @@ local ROUTES={
     carry_statue={"pickup","move_to","drop"},
     chop={"work_many"},mine={"work_many"},harvest={"work_many"},grass={"work_many"},
     dig_grass={"work_many"},dig_sapling={"work_many"},dig_stump={"work_many"},
-    seeds={"pickup_many"},tidy={"pickup_many","transfer"},
+    seeds={"pickup_many"},tidy={"pickup_many","transfer","move_items"},
     plant_trees={"query_sites","perform_action"},hoe={"query_sites","perform_action"},
     water={"query_actions","perform_action"},dry_meat={"transfer"},
     rockfruit={"query_actions","work"},bullkelp={"query_actions","work"},

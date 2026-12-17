@@ -140,9 +140,7 @@ function M.Actions(inst,state,args)
     end
     return actions,nil,c
 end
-function M.Query(inst,state,args)
-    local actions,reason,c=M.Actions(inst,state,args)
-    if actions==nil then return nil,reason end
+local function DescribeActions(inst, state, args, actions, c)
     local out={actions={},dedicated_interfaces=DEDICATED,right=c.right,requires_hand_equipment=args.mode=="EQUIPPED"
         and (c.item==nil or inst.components.inventory:GetEquippedItem(EQUIPSLOTS.HANDS)~=c.item) or false}
     out.target=c.target~=nil and Observation.Handle(state,c.target) or nil
@@ -161,6 +159,11 @@ function M.Query(inst,state,args)
     end
     return out
 end
+function M.Query(inst,state,args)
+    local actions,reason,c=M.Actions(inst,state,args)
+    if actions==nil then return nil,reason end
+    return DescribeActions(inst, state, args, actions, c)
+end
 function M.Prepare(inst,state,job)
     if type(job.args.action)~="string" then return false,"query_actions_first" end
     local actions,reason,c=M.Actions(inst,state,job.args)
@@ -174,7 +177,11 @@ function M.Prepare(inst,state,job)
         return false, "placement_blocked", sites.Details(inst,state,c.point,sites.Spacing(nil,c.item))
     end
     for _,entry in ipairs(actions) do
-        if entry.action.id==job.args.action then
+        -- The garden digamajig and other tile items expose only the native
+        -- tile variant. Keep its actual action, snapped point and costs.
+        local tile_deploy = deployment and job.args.action == "DEPLOY" and c.item:HasTag("tile_deploy")
+            and entry.mode == "POINT" and entry.action.id == "DEPLOY_TILEARRIVE"
+        if entry.action.id == job.args.action or tile_deploy then
             job.native,job.native_mode,job.native_action=true,entry.mode,entry.action
             job.item=c.item~=nil and c.item.GUID or nil
             job.target=c.target~=nil and entry.mode~="POINT" and entry.mode~="INVENTORY" and c.target.GUID or nil
@@ -193,7 +200,7 @@ function M.Prepare(inst,state,job)
             return false, "placement_blocked", sites.TillDetails(inst, state, c.point, spacing)
         end
     end
-    return false,"native_action_unavailable"
+    return false,"native_action_unavailable",DescribeActions(inst, state, job.args, actions, c)
 end
 function M.Valid(inst,state,job)
     local item=job.item~=nil and (Ents or {})[job.item] or nil

@@ -20,7 +20,7 @@ end
 local function FindSpicer(inst)
     local x, y, z = inst.Transform:GetWorldPosition()
     local best
-    for _, entity in ipairs(TheSim:FindEntities(x, y, z, 20, {"spicer"}, {"INLIMBO", "burnt"})) do
+    for _, entity in ipairs(require("my_friend_discovery").Find(x, y, z, 20, {"spicer"}, {"INLIMBO", "burnt"})) do
         if entity.components.container ~= nil and not entity.components.container.readonlycontainer and not entity.components.container:IsOpenedByOthers(inst)
             and not entity.components.container:IsRestricted(inst) then
             if best == nil or inst:GetDistanceSqToInst(entity) < inst:GetDistanceSqToInst(best) then best = entity end

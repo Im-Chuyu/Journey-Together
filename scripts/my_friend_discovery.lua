@@ -6,7 +6,7 @@ local function State()
     local world = TheWorld or Ents or M
     local state = worlds[world]
     if state == nil then
-        state = {cells = {}, resources = {}, cell_count = 0, generation = 0,
+        state = {cells = {}, resources = {}, sleeping = {}, sleep_cell = {}, cell_count = 0, generation = 0,
             observed = setmetatable({}, {__mode = "k"}), touching = setmetatable({}, {__mode = "k"})}
         worlds[world] = state
     end
@@ -51,6 +51,72 @@ local function Interesting(entity)
     local c = entity.components
     return IsResource(c) or c.container ~= nil or c.dryer ~= nil or c.dryingrack ~= nil
         or entity._my_friend_base_structure or entity:IsValid() and entity:HasTag("structure")
+end
+
+-- Secondary lookup for off-screen interactions. Only stationary resources
+-- and facilities are indexed, using the shard's live GUIDs, never save data.
+local function TrackSleep(entity, asleep)
+    if TheWorld == nil or not TheWorld.ismastersim or entity.GUID == nil then return end
+    local state, guid = State(), entity.GUID
+    local old = state.sleep_cell[guid]
+    if old ~= nil then
+        local bucket = state.sleeping[old]
+        bucket[guid], state.sleep_cell[guid] = nil, nil
+        if next(bucket) == nil then state.sleeping[old] = nil end
+    end
+    if not asleep or not entity:IsValid() or entity.Transform == nil or entity.components == nil
+        or entity.components.locomotor ~= nil or entity.isplayer
+        or not (Interesting(entity) or entity:HasAnyTag("soil", "weed"))
+        or entity:HasAnyTag("INLIMBO", "FX", "CLASSIFIED") then return end
+    local x, _, z = entity.Transform:GetWorldPosition()
+    local key = CellKey("sleep", x, z)
+    state.sleeping[key] = state.sleeping[key] or {}
+    state.sleeping[key][guid], state.sleep_cell[guid] = true, key
+    -- An earlier empty query may have run before this resource first
+    -- entered the index, even when nothing was built or harvested.
+    if state.queried and state.observed[entity] == nil and old ~= key then
+        M.Touch(entity, true)
+    end
+end
+
+local NO_TAGS = {}
+local function MatchesTags(entity, must, cant, oneof)
+    for _, tag in ipairs(must or NO_TAGS) do if not entity:HasTag(tag) then return false end end
+    for _, tag in ipairs(cant or NO_TAGS) do if entity:HasTag(tag) then return false end end
+    if oneof == nil then return true end
+    for _, tag in ipairs(oneof) do if entity:HasTag(tag) then return true end end
+    return false
+end
+
+function M.Find(x, y, z, radius, must, cant, oneof)
+    local found = TheSim:FindEntities(x, y, z, radius, must, cant, oneof)
+    local state = worlds[TheWorld]
+    if state == nil or next(state.sleeping) == nil or radius > 64 then return found end
+    local seen
+    for cx = math.floor((x - radius) / CELL), math.floor((x + radius) / CELL) do
+        for cz = math.floor((z - radius) / CELL), math.floor((z + radius) / CELL) do
+            local bucket = state.sleeping["sleep:" .. cx .. ":" .. cz]
+            if bucket ~= nil then
+                if seen == nil then
+                    seen = {}
+                    for _, e in ipairs(found) do seen[e.GUID] = true end
+                end
+                for guid in pairs(bucket) do
+                    local e = not seen[guid] and Ents[guid] or nil
+                    if e ~= nil and e:IsValid() and e.Transform ~= nil then
+                        local ex, ey, ez = e.Transform:GetWorldPosition()
+                        if (ex - x)^2 + (ey - y)^2 + (ez - z)^2 <= radius^2 and e:IsAsleep()
+                            and not e:HasAnyTag("INLIMBO", "FX", "CLASSIFIED")
+                            and (e.components.inventoryitem == nil or e.components.inventoryitem.owner == nil)
+                            and MatchesTags(e, must, cant, oneof) then
+                            found[#found + 1] = e
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return found
 end
 
 local function Matches(entity, kind)
@@ -168,6 +234,11 @@ for _, event in ipairs({"onremove", "burnt", "onburnt", "onignite", "onextinguis
     "perishchange", "onbuilt", "itemplanted", "picked", "worked", "workfinished"}) do EVENTS[event] = true end
 
 local function Changed(entity, event, ...)
+    if event == "onputininventory" then
+        TrackSleep(entity, false)
+    elseif event == "ondropped" and entity:IsValid() and entity.IsAsleep ~= nil then
+        TrackSleep(entity, entity:IsAsleep())
+    end
     local item = event == "perishchange" and entity.components ~= nil and entity.components.inventoryitem or nil
     -- Carried food can affect local supply, but cannot become a world pickup
     -- from a freshness change. Drops still invalidate world searches.
@@ -191,6 +262,9 @@ function M.Install(entity_script, components)
         entity_script._my_friend_discovery_events = true
         local original = entity_script.PushEvent_Internal
         entity_script.PushEvent_Internal = function(self, event, ...)
+            if event == "entitysleep" or event == "entitywake" or event == "onremove" then
+                TrackSleep(self, event == "entitysleep")
+            end
             if EVENTS[event] then return Changed(self, event, original(self, event, ...)) end
             return original(self, event, ...)
         end
@@ -225,7 +299,7 @@ function M.Query(inst, key, kind, x, y, z, radius, must, cant, oneof, moving)
         end
         return items, cache
     end
-    local found = TheSim:FindEntities(x, y, z, radius + margin, must, cant, oneof)
+    local found = M.Find(x, y, z, radius + margin, must, cant, oneof)
     local items, ids = {}, {}
     for _, entity in ipairs(found) do
         if entity:IsValid() and Matches(entity, kind) then

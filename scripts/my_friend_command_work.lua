@@ -1,3 +1,4 @@
+local Discovery = require("my_friend_discovery")
 local M = {}
 local Policy = require("my_friend_policy")
 local Inventory = require("my_friend_inventory")
@@ -43,7 +44,7 @@ function M.Tool(inst, command, work, recipe_name, collect_materials, carried_onl
     local origin = command.id == "fish" and inst:GetPosition()
         or command.id == "chop" and command.origin or command.player:GetPosition()
     local x, y, z = origin:Get()
-    local entities = TheSim:FindEntities(x, y, z, command.id == "chop" and 16 or 32,
+    local entities = Discovery.Find(x, y, z, command.id == "chop" and 16 or 32,
         nil, {"INLIMBO", "burnt", "fire"})
     table.sort(entities, function(a, b)
         return inst:GetDistanceSqToInst(a) < inst:GetDistanceSqToInst(b)
@@ -141,7 +142,7 @@ function M.Tool(inst, command, work, recipe_name, collect_materials, carried_onl
 end
 
 local function SoilOccupied(point)
-    for _, entity in ipairs(TheSim:FindEntities(point.x, 0, point.z, .75,
+    for _, entity in ipairs(Discovery.Find(point.x, 0, point.z, .75,
         nil, {"INLIMBO", "FX", "DECOR"})) do
         if entity:HasTag("soil") or entity:HasTag("farm_plant")
             or entity.components.farmplantstress ~= nil then return true end
@@ -154,7 +155,7 @@ local function TileNeedsWater(point)
     local manager = TheWorld.components.farming_manager
     if manager == nil or manager:IsSoilMoistAtPoint(point.x, 0, point.z) then return false end
     local tx, tz = TheWorld.Map:GetTileCoordsAtPoint(point.x, 0, point.z)
-    for _, entity in ipairs(TheSim:FindEntities(point.x, 0, point.z, 3,
+    for _, entity in ipairs(Discovery.Find(point.x, 0, point.z, 3,
         {"farmplantstress"}, {"INLIMBO", "burnt", "fire"})) do
         local ex, ez = TheWorld.Map:GetTileCoordsAtPoint(entity.Transform:GetWorldPosition())
         if ex == tx and ez == tz then return true end
@@ -268,7 +269,7 @@ function M.Farm(inst, command)
     end
     if target ~= nil and command.id == "hoe" then
         local clutter
-        for _, entity in ipairs(TheSim:FindEntities(target.point.x, 0, target.point.z, 1.1, nil,
+        for _, entity in ipairs(Discovery.Find(target.point.x, 0, target.point.z, 1.1, nil,
             {"INLIMBO", "FX", "DECOR"})) do
             local workable = entity.components ~= nil and entity.components.workable or nil
             if entity ~= inst and workable ~= nil and workable:CanBeWorked()

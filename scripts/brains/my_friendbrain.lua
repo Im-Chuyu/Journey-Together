@@ -784,7 +784,7 @@ function MyFriendBrain:OnStart()
         return c.leader == nil and not c.constructing and 72 or 0
     end), BaseAI.GetSurplusStoreAction, nil, 120)
     Action("nearby_tidy", Alive(function(c) return Tidy.Score(inst, c) end),
-        Tidy.GetNearbyRelaxedAction, "正在顺手整理物资")
+        Tidy.GetNearbyRelaxedAction, "正在顺手整理物资", 60)
     Action("store_books", Alive(function(c)
         return inst.prefab == "wickerbottom" and not c.threat and not c.dark
             and not c.thermal and c.hunger >= .4 and 60 or 0
