@@ -43,11 +43,13 @@ end
 M.Identity = Identity
 function M.Forward(player, text, source, whisper)
     if not model_enabled or whisper == true or rpc == nil or rpc.SendModRPCToShard == nil or TheWorld == nil
-        or not TheWorld.ismastersim or not Policy.IsLocalPlayer(player) then return false end
+        or not TheWorld.ismastersim or not Policy.IsLocalPlayer(player)
+        or type(text) ~= "string" or #text == 0 or #text > 2048 then return false end
     local previous, now = player._my_friend_model_chat_forward, (GetStaticTime or GetTime)()
     if previous ~= nil and previous.text == text and previous.source ~= source and now - previous.time < 1 then return true end
     if previous ~= nil and now - previous.time < .5 then return false end
     player._my_friend_model_chat_forward = {text = text, source = source, time = now}
+    if require("my_friend_body_shard").ForwardChat(player, text) then return true end
     local speaker = require("my_friend_body_observation").PlayerProfile(player, false)
     serial = serial + 1
     Send("BodyChat", nil, {identity = Identity(player), id = tostring(player.GUID) .. ":" .. serial,
@@ -172,7 +174,7 @@ function M.Install(api, enabled)
         local inst = TheWorld._my_friend
         local body_api = require("my_friend_body_api")
         local state = inst ~= nil and body_api.Valid(inst) or nil
-        if state == nil or not state.ready then return end
+        if state == nil or not (state.ready or state.token) then return end
         local key = tostring(source) .. ":" .. data.identity
         state.remote_speakers = state.remote_speakers or {}
         if data.left == true then
@@ -184,6 +186,8 @@ function M.Install(api, enabled)
             or type(data.speaker) ~= "table" or type(data.speaker.userid) ~= "string" or #data.speaker.userid > 128
             or type(data.speaker.name) ~= "string" or type(data.world_control) ~= "table" then return end
         if require("my_friend_commands").AddressedMessage(inst, data.text) == nil then return end
+        data.speaker.same_shard, data.speaker.shard_id = false, tostring(source)
+        data.speaker.handle, data.speaker.position, data.speaker.distance = nil, nil, nil
         state.remote_seen, state.remote_order = state.remote_seen or {}, state.remote_order or {}
         local event_key = tostring(source) .. ":" .. data.id
         if state.remote_seen[event_key] then return end

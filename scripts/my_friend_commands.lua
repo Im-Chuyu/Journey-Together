@@ -255,9 +255,12 @@ local function IsFollowOrder(id)
     return id == "follow" or id == "stop_follow"
 end
 
-function M.IsFollowMessage(friend, message)
+function M.IsGhostMessage(friend, player, message)
     local addressed = AddressedMessage(friend, message:match("^%s*(.-)%s*$"))
-    return addressed ~= nil and IsFollowOrder(FindCommand(friend, addressed:lower()))
+    if friend._my_friend_ghost_return_pending and friend._my_friend_ghost_return_player == player
+        and require("my_friend_chat_replies").Match("permission", addressed or message) == "yes" then return true end
+    local id = addressed ~= nil and FindCommand(friend, addressed:lower()) or nil
+    return IsFollowOrder(id) or id == "revive" and friend:HasTag("playerghost")
 end
 
 local function CanDispatch(friend, player)

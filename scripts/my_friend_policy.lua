@@ -3,9 +3,14 @@ local M = {}
 M.ACTIVITY_RANGE = 20
 M.FOLLOW_RANGE = 7
 
+-- Only use this directly when already iterating AllPlayers.
+function M.IsActivePlayerEntry(player)
+    return player ~= nil and player:IsValid() and not player:HasTag("my_friend")
+        and not player._despawning and not player._my_friend_return_waiting
+end
+
 function M.IsLocalPlayer(player)
-    if player == nil or not player:IsValid() or player:HasTag("my_friend")
-        or player._despawning or player._my_friend_return_waiting then return false end
+    if not M.IsActivePlayerEntry(player) then return false end
     for _, online in ipairs(AllPlayers or {}) do
         if online == player then return true end
     end

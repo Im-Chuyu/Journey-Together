@@ -3,6 +3,7 @@ local Discovery = require("my_friend_discovery")
 local Inventory = require("my_friend_inventory")
 local Platforms = require("my_friend_platforms")
 local FarmTiles = require("my_friend_farm_tiles")
+local Policy = require("my_friend_policy")
 local M = {}
 local MAX_HANDLES = 2048
 function M.Handle(state, entity)
@@ -44,6 +45,7 @@ function M.Size(item)
         and item.components.stackable:StackSize() or 1) or 0
 end
 function M.Items(inst)
+    if inst.components.inventory == nil then return {} end
     local items = require("my_friend_food_storage").ReferenceItems(inst)
     local active = inst.components.inventory:GetActiveItem()
     if active ~= nil then
@@ -69,10 +71,12 @@ function M.PlayerProfile(player, same_shard)
     local c = player.components or {}
     local client = type(player.userid) == "string" and TheNet ~= nil and TheNet.GetClientTableForUser ~= nil
         and TheNet:GetClientTableForUser(player.userid) or nil
-    local name = client ~= nil and client.name or nil
+    local name = client ~= nil and (client.userid == nil or client.userid == player.userid) and client.name or nil
     if type(name) ~= "string" or name == "" then name = M.Name(player) end
     local character_name = STRINGS.NAMES ~= nil and STRINGS.NAMES[string.upper(player.prefab)] or player.prefab
+    local shard = TheShard ~= nil and TheShard:GetShardId() or nil
     return {userid = player.userid, name = name, prefab = player.prefab, kind = "player", same_shard = same_shard,
+        shard_id = shard ~= nil and tostring(shard) or nil,
         character = {id = player.prefab, name = character_name}, ghost = player:HasTag("playerghost"),
         health = c.health ~= nil and c.health.currenthealth or nil,
         health_max = c.health ~= nil and c.health.maxhealth or nil,
@@ -84,12 +88,56 @@ local function HasPhysics(entity)
     return entity.Physics ~= nil and entity.Physics:IsActive()
 end
 
+-- Players belong to the shard's roster even when the renderer hides their
+-- entity (e.g. ghost transitions). Never infer proximity from the client list.
+local function LocalPlayers(inst, radius)
+    local players, seen = {}, {}
+    for _, player in ipairs(AllPlayers or {}) do
+        if player ~= inst and Policy.IsActivePlayerEntry(player) and player.Transform ~= nil
+            and not player:HasTag("INLIMBO") and inst:GetDistanceSqToInst(player) <= radius * radius then
+            local key = player.userid or player.GUID
+            if not seen[key] then
+                players[#players + 1], seen[key] = player, true
+            end
+        end
+    end
+    return players
+end
+
+function M.DescribePlayer(inst, state, player)
+    local record = M.PlayerProfile(player, true)
+    local p, health = player:GetPosition(), player.components.health
+    record.handle = M.Handle(state, player)
+    record.position = {x = p.x, z = p.z}
+    record.distance = M.Distance(inst:GetPosition(), p)
+    record.alive = not record.ghost and not (health and health.IsDead and health:IsDead())
+    local surface, platform = Platforms.Surface(p, player)
+    record.surface, record.platform = surface, M.Handle(state, platform)
+    record.physical = HasPhysics(player) or nil
+    record.physics_radius = player.GetPhysicsRadius ~= nil and player:GetPhysicsRadius(0) or nil
+    return record
+end
+
+local function PlayerRoster(inst, state, handles, guids)
+    local records = {}
+    for _, player in ipairs(LocalPlayers(inst, 32)) do
+        local record = M.DescribePlayer(inst, state, player)
+        records[#records + 1] = record
+        if handles ~= nil then handles[player.GUID], guids[record.handle] = record.handle, player.GUID end
+    end
+    table.sort(records, function(a, b)
+        return a.distance == b.distance and a.handle < b.handle or a.distance < b.distance
+    end)
+    return records
+end
+
 function M.Describe(inst, state, entity, opening, scene)
+    if entity.isplayer and not entity:HasTag("my_friend") then return M.DescribePlayer(inst, state, entity) end
     local c = entity.components or {}
     local location = opening or entity
     local p = location.Transform ~= nil and location:GetPosition() or nil
     local item = c.inventoryitem
-    local record = entity.isplayer and M.PlayerProfile(entity) or {prefab = entity.prefab, name = M.Name(entity),
+    local record = {prefab = entity.prefab, name = M.Name(entity),
         kind = item ~= nil and "item"
             or c.container ~= nil and "container" or c.health ~= nil and "creature" or "structure"}
     record.handle = M.Handle(state, entity)
@@ -267,19 +315,21 @@ function M.Snapshot(inst, state)
         sanity = c.sanity ~= nil and c.sanity.current or nil,
         moisture = c.moisture ~= nil and c.moisture:GetMoisture() or nil,
         temperature = c.temperature ~= nil and c.temperature:GetCurrent() or nil,
-        busy = require("my_friend_policy").IsBusy(inst), ghost = inst:HasTag("playerghost"),
+        busy = Policy.IsBusy(inst), ghost = inst:HasTag("playerghost"),
+        dead = require("my_friend_body_api").BodyDead(inst),
         task = inst._my_friend_current_task, inventory = {}, action = state.active ~= nil and {
             action_id = state.active.id, skill = state.active.skill, status = state.active.status,
             stage = state.active.stage, progress = state.active.progress} or nil}
     out.inventory_space = M.InventorySpace(inst)
     out.hunger_max = c.hunger ~= nil and c.hunger.max or nil
     out.sanity_max = c.sanity ~= nil and c.sanity.max or nil
-    out.owner = state.owner._my_friend_remote_transport and state.owner.speaker or M.Describe(inst, state, state.owner)
+    out.nearby_players = PlayerRoster(inst, state)
+    out.owner = state.owner._my_friend_remote_transport and state.owner.speaker or M.DescribePlayer(inst, state, state.owner)
     out.world_control = state.owner._my_friend_remote_transport and state.owner.world_control
         or require("my_friend_body_world").Status(state.owner)
-    local leader = require("my_friend_policy").GetLeader(inst)
+    local leader = Policy.GetLeader(inst)
     out.following = leader ~= nil
-    out.leader = leader ~= nil and M.Describe(inst, state, leader) or nil
+    out.leader = leader ~= nil and M.DescribePlayer(inst, state, leader) or nil
     out.revision = state.revision
     out.character = {id = inst.prefab, name = inst:GetDisplayName()}
     out.custom_name=inst._my_friend_custom_name
@@ -397,7 +447,6 @@ local function InScope(e, scope)
     if scope == "items" then
         local item = e.components.inventoryitem
         return item ~= nil and item.owner == nil
-    elseif scope == "players" then return e.isplayer == true
     elseif scope == "creatures" then return Creature(e)
     elseif scope == "interactions" then return Interactive(e)
     elseif scope == "boats" then return e.components.walkableplatform ~= nil
@@ -434,7 +483,6 @@ end
 
 local function Category(e)
     local c = e.components
-    if e.isplayer then return "players" end
     if e:HasTag("epic") and Creature(e) then return "bosses" end
     if c.inventoryitem ~= nil then return "items" end
     if InScope(e, "containers") then return "containers" end
@@ -452,12 +500,14 @@ function M.RefreshEnvironment(inst, state)
         position = {x = p.x, z = p.z}, observed_at = GetTime(), radius = 32, summary = false}
     local groups, handles, guids, entities, seen = {}, {}, {}, {}, {}
     local function Add(e)
-        if e ~= inst and not seen[e.GUID] and M.SceneVisible(e) and inst:GetDistanceSqToInst(e) <= out.radius^2 then
+        if e ~= inst and not e.isplayer and not handles[e.GUID] and not seen[e.GUID]
+            and M.SceneVisible(e) and inst:GetDistanceSqToInst(e) <= out.radius^2 then
             entities[#entities + 1], seen[e.GUID] = e, true
         end
     end
+    out.players = PlayerRoster(inst, state, handles, guids)
+    out.total = #out.players
     for _, e in ipairs(Discovery.Find(p.x, 0, p.z, out.radius, nil, SCENE_EXCLUDE)) do Add(e) end
-    for _, e in ipairs(AllPlayers or {}) do Add(e) end
     SortNearby(inst, entities)
     local function Resource(e, record, action)
         if e:GetCurrentPlatform() ~= platform or record.burnt or record.fire then return end
@@ -552,7 +602,7 @@ function M.Scan(inst, state, args, cache)
     if args.target ~= nil then
         target = M.Resolve(state, args.target)
         if target == nil then return nil, "unknown_handle:target" end
-        if target == inst or not M.SceneVisible(target)
+        if target == inst or not (M.SceneVisible(target) or Policy.IsLocalPlayer(target) and not target:HasTag("INLIMBO"))
             or inst:GetDistanceSqToInst(target) > radius^2 then return nil, "target_out_of_view" end
     end
     local function Add(e)
@@ -570,6 +620,9 @@ function M.Scan(inst, state, args, cache)
     if scope == "inventory" or scope == "all" then for _, e in ipairs(M.Items(inst)) do Add(e) end end
     if target ~= nil then
         if args.target ~= nil or Visible(inst, target, radius^2) then Add(target) end
+    elseif scope == "players" then
+        entities = LocalPlayers(inst, radius)
+        SortNearby(inst, entities)
     elseif scope ~= "inventory" then
         local nearby = scene and SceneNearby(inst, center, radius, cache) or M.Nearby(inst, radius, cache)
         for _, e in ipairs(nearby) do
@@ -583,10 +636,12 @@ function M.Scan(inst, state, args, cache)
         if e ~= inst and (not targeted_work or M.MatchesWork(e, args.action, args.target_type))
             and (scope ~= "items" or e.components.inventoryitem ~= nil and e.components.inventoryitem.owner == nil)
             and ((e.prefab or ""):lower():find(filter, 1, true)
-                or tostring(M.Name(e) or ""):lower():find(filter, 1, true)) then
+                or tostring(M.Name(e) or ""):lower():find(filter, 1, true)
+                or scope == "players" and M.PlayerProfile(e, true).name:lower():find(filter, 1, true)) then
             matched=matched+1
             if matched>offset and #found<40 then
-                local record = M.Describe(inst, state, e, nil, scene or args.target ~= nil)
+                local record = scope == "players" and M.DescribePlayer(inst, state, e)
+                    or M.Describe(inst, state, e, nil, scene or args.target ~= nil)
                 if scene then record.distance = M.Distance(center, e:GetPosition()) end
                 if args.contents == true and record.accessible then
                     local items = storage.Resolve(e):GetAllItems()

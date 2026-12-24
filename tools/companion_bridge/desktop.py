@@ -602,7 +602,8 @@ def desktop(store, server, language):
                 append("控制已结束：" + str(event.get("reason")))
             elif kind == "task_replaced":
                 speech_epoch[0] += 1; voice.stop()
-                append("游戏新指令已接替旧模型任务，连接保持。")
+                append("伙伴已死亡，当前任务停止，仍可聊天。" if event.get("reason") == "companion_dead"
+                       else "游戏新指令已接替旧模型任务，连接保持。")
             elif kind == "user":
                 text = (event.get("speaker") or "玩家") + "：" + event["text"]
                 local_inputs.pop(event.get("input_id"), None)

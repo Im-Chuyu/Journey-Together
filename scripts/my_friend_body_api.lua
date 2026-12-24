@@ -53,11 +53,14 @@ end
 function M.CanConnect(inst, player)
     local active = inst ~= nil and player ~= nil and TheWorld ~= nil and TheWorld.ismastersim and TheWorld._my_friend == inst
         and inst._my_friend_model_enabled == true and inst:IsValid() and inst:HasTag("my_friend") and not inst._my_friend_possess_parked
-        and not inst:HasTag("playerghost")
     if not active then return false end
     if player._my_friend_remote_transport == true then return require("my_friend_body_shard").Available(inst, player) end
     if player._my_friend_remote_speaker == true then return require("my_friend_body_chat").Available(inst, player) end
     return Policy.IsLocalPlayer(player)
+end
+function M.BodyDead(inst)
+    local health = inst.components.health
+    return inst:HasTag("playerghost") or health ~= nil and health:IsDead()
 end
 function M.Authorize(inst, player)
     local leader = inst ~= nil and Policy.GetLeader(inst) or nil
@@ -68,7 +71,8 @@ local PUBLIC = {observe = true, say = true, query_recipe = true, query_sites = t
     save_game = true, rollback_game = true, pause_game = true, kick_player = true, ban_player = true}
 function M.Input(inst, player, text, request_id, require_name, whisper)
     local state = M.Valid(inst)
-    if state == nil or not state.ready or not M.CanConnect(inst, player) then return false, "disconnected" end
+    -- A paired relay may still be sending the first scene in several packets.
+    if state == nil or not (state.ready or state.token) or not M.CanConnect(inst, player) then return false, "disconnected" end
     if type(text) ~= "string" or #text == 0 or #text > 2048 then return false, "invalid_text" end
     if whisper ~= nil and type(whisper) ~= "boolean" then return false, "invalid_whisper" end
     if require_name ~= false and require("my_friend_commands").AddressedMessage(inst, text) == nil then return false, "companion_name_required" end
@@ -80,12 +84,11 @@ function M.Input(inst, player, text, request_id, require_name, whisper)
     state.inputs[id] = {player = player, expires = GetTime() + 900, text=text, whisper = whisper == true}
     state.input_order[#state.input_order + 1] = id
     while #state.input_order > 64 do state.inputs[table.remove(state.input_order, 1)] = nil end
-    local speaker = player._my_friend_remote_speaker and player.speaker or Observation.Describe(inst, state, player)
-    if not player._my_friend_remote_speaker then speaker.same_shard = true end
+    local speaker = player._my_friend_remote_speaker and player.speaker or Observation.DescribePlayer(inst, state, player)
     -- Poll coalesces inputs and builds the snapshot once, just before sending.
     state.environment = nil
     M.Emit(inst, {kind = "player_input", text = text, input_id = request_id, turn_id = id,
-        speaker = speaker, can_work = M.Authorize(inst, player), whisper = whisper == true,
+        speaker = speaker, can_work = not M.BodyDead(inst) and M.Authorize(inst, player), whisper = whisper == true,
         world_control = player._my_friend_remote_speaker and player.world_control or require("my_friend_body_world").Status(player)})
     return true
 end
@@ -347,6 +350,10 @@ function M.Call(inst, player, request_id, skill, args, revision, source, plan_id
     end
     if not PUBLIC[skill] and not M.Authorize(inst, player) then return {status = "failed", reason = "leader_only_work"} end
     if revision ~= nil and revision ~= state.revision then return {status = "failed", reason = "superseded"} end
+    if M.BodyDead(inst) and skill ~= "say" and skill ~= "observe" and skill ~= "get_action_status"
+        and not require("my_friend_body_world").SKILLS[skill] then
+        return {status = "failed", reason = "companion_dead"}
+    end
     if type(request_id) ~= "string" or #request_id < 1 or #request_id > 80
         or type(skill) ~= "string" or not KNOWN[skill] or type(args) ~= "table"
         or plan_id ~= nil and (type(plan_id) ~= "string" or #plan_id < 1 or #plan_id > 80) then
@@ -455,7 +462,7 @@ function M.Call(inst, player, request_id, skill, args, revision, source, plan_id
             local chat = require("my_friend_body_chat")
             local public = not whisper and chat.CanBroadcast()
             local spoken = require("my_friend_dialogue").Reply(inst, "ai_dynamic", args.text, not public)
-            if spoken and public then chat.Broadcast(inst, job.id, args.text)
+            if public and (spoken or M.BodyDead(inst)) then spoken = chat.Broadcast(inst, job.id, args.text)
             elseif spoken and player._my_friend_remote_speaker then chat.Reply(inst, player, job.id, args.text) end
             M.Finish(inst, job, spoken and "completed" or "failed",
                 {text = args.text, audience = public and "public" or "nearby",
@@ -519,10 +526,28 @@ end
 function M.Configure(inst)
     if inst._my_friend_body_configured then return end
     inst._my_friend_body_configured = true
-    for _, event in ipairs({"onremove", "death", "ms_becameghost"}) do
-        local reason = event
-        inst:ListenForEvent(event, function() M.Close(inst, reason) end)
+    inst:ListenForEvent("onremove", function() M.Close(inst, "onremove") end)
+    -- Death invalidates work and late decisions, not the authenticated link.
+    local function OnDeath()
+        local state = inst._my_friend_body
+        if state == nil then return end
+        state.environment, state.blocked, state.threat = nil, true, nil
+        if state.death_handled then return end
+        state.death_handled = true
+        state.revision, state.plan = state.revision + 1, nil
+        state.speech_pending, inst._my_friend_body_speaking = {}, nil
+        if state.pending ~= nil then M.Finish(inst, state.pending, "interrupted", nil, "companion_dead") end
+        if state.active ~= nil then M.Finish(inst, state.active, "interrupted", nil, "companion_dead") end
+        M.Emit(inst, {kind = "control_changed", reason = "companion_dead"})
     end
+    inst:ListenForEvent("death", OnDeath)
+    inst:ListenForEvent("ms_becameghost", OnDeath)
+    inst:ListenForEvent("ms_respawnedfromghost", function()
+        local state = inst._my_friend_body
+        if state == nil then return end
+        state.environment, state.death_handled, state.blocked, state.threat = nil, nil, nil, nil
+        if state.on_emit ~= nil then state.on_emit() end
+    end)
 end
 M.Observation = Observation
 return M

@@ -2,6 +2,7 @@ local M = {}
 local Policy = require("my_friend_policy")
 local Commands = require("my_friend_commands")
 local Possess = require("my_friend_possess")
+local Relay = require("my_friend_body_chat")
 
 function M.IsCommandChat(isemote)
     return isemote ~= true and isemote ~= 1 and isemote ~= "emote"
@@ -30,8 +31,7 @@ function M.Dispatch(player, message, source, whisper)
     local friend = Possess.GetCommandTarget(player) or TheWorld._my_friend
     if friend == nil or not friend:IsValid() or friend._my_friend_possess_parked
         or friend.components == nil or friend.components.my_friend_affinity == nil then
-        local relay = package.loaded.my_friend_body_chat
-        if relay ~= nil then relay.Forward(player, message, source, whisper) end
+        Relay.Forward(player, message, source, whisper)
         return false
     end
     local body = friend._my_friend_body
@@ -57,14 +57,14 @@ function M.Dispatch(player, message, source, whisper)
     player._my_friend_last_chat_command = {
         message = message, friend = friend, source = source, whisper = whisper == true, time = now,
     }
-    if player:HasTag("playerghost") and Commands.IsFollowMessage(friend, message) then
+    if (player:HasTag("playerghost") or friend:HasTag("playerghost") or friend._my_friend_ghost_return_pending)
+        and Commands.IsGhostMessage(friend, player, message) then
         return Commands.Dispatch(friend, player, message)
     end
-    if body ~= nil and body.ready and require("my_friend_body_api").Valid(friend) == body then
+    if body ~= nil and (body.ready or body.token) and require("my_friend_body_api").Valid(friend) == body then
         return require("my_friend_body_api").Input(friend, player, message, nil, nil, whisper == true)
     end
-    local relay = package.loaded.my_friend_body_chat
-    if relay ~= nil then relay.Forward(player, message, source, whisper) end
+    Relay.Forward(player, message, source, whisper)
     return Commands.Dispatch(friend, player, message)
 end
 

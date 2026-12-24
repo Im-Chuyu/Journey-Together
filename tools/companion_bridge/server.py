@@ -23,6 +23,44 @@ PUBLIC = {"query_batch", "say", "observe", "query_recipe", "query_sites", "query
 AMBIENT = {"say", "observe", "query_actions", "get_capabilities", "emote", "move_to", "equip", "unequip", "interact"}
 TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 CONNECTION_TIMEOUT = 20
+GHOST_TOOLS = {"say", "observe", "get_action_status", "save_game", "rollback_game", "pause_game", "kick_player", "ban_player"}
+
+
+def live_scene(snapshot):
+    """Overlay the shard roster without mutating a cached or in-flight scene."""
+    players = snapshot.get("nearby_players")
+    if not isinstance(players, list):
+        return snapshot
+    scene = snapshot.get("environment")
+    if not isinstance(scene, dict):
+        return snapshot
+    updated = {**scene, "players": players}
+    if isinstance(scene.get("total"), int):
+        updated["total"] += len(players) - len(scene.get("players") or [])
+    return {**snapshot, "environment": updated}
+
+
+def speaker_snapshot(snapshot, event):
+    """Bind both regular turns and side conversations to the authenticated sender."""
+    current = dict(snapshot)
+    speaker = dict(event["speaker"])
+    user = speaker.get("userid")
+    owner, leader = current.get("owner") or {}, current.get("leader") or {}
+    players = current.get("nearby_players", (current.get("environment") or {}).get("players")) or []
+    if user:
+        for candidate in (owner, leader, *players):
+            if (isinstance(candidate, dict) and candidate.get("userid") == user
+                    and (candidate.get("same_shard") is False) == (speaker.get("same_shard") is False)):
+                speaker.update(candidate)
+                break
+    current["transport_owner"], current["owner"], current["speaker"] = owner, speaker, speaker
+    if not user or user != owner.get("userid"):
+        current["world_control"] = event.get("world_control", {})
+    current["chat_channel"] = "nearby" if event.get("whisper") is True else "public"
+    current["can_work"] = (not current.get("ghost") and not current.get("dead")
+                           and event.get("can_work") is not False
+                           and (not leader or bool(user and leader.get("userid") == user)))
+    return current
 
 
 class BridgeError(Exception):
@@ -161,7 +199,7 @@ class Store:
                         snapshot = {**snapshot, "environment": self.scene}
                     else:
                         raise BridgeError("场景编号与当前连接不符")
-                self.snapshot = snapshot
+                self.snapshot = live_scene(snapshot)
                 known = {"ghost", "leader_dead", "dead", "low_hunger", "darkness", "temperature",
                          "hurt_evade", "recent_hurt", "threat", "survival_recheck"}
                 flags = snapshot.get("blockers", [])
@@ -196,7 +234,10 @@ class Store:
                 if event.get("kind") == "control_changed":
                     self.snapshot["revision"] = event.get("revision", self.snapshot.get("revision", 0))
                     self._invalidate_locked()
-                    self.notify("task_replaced", reason="manual_command")
+                    while self.chat_queue:
+                        self.finished_inputs.append(self.chat_queue.popleft()["turn_id"])
+                    self.current_action = None
+                    self.notify("task_replaced", reason=event.get("reason", "manual_command"))
                     continue
                 if event.get("kind") == "input_broadcast_failed":
                     self.notify("input_broadcast_failed", input_id=event.get("input_id"))
@@ -236,7 +277,8 @@ class Store:
                 self.notify("disconnected", reason=data["closing"])
                 known_reason = data["closing"] if isinstance(data["closing"], str) and data["closing"] in {
                     "manual_command", "user_disconnected", "bridge_unavailable", "owner_or_body_changed",
-                    "onremove", "death", "ms_becameghost", "assistant_stopped"} else "other"
+                    "onremove", "death", "ms_becameghost", "assistant_stopped", "entity_migration",
+                    "entity_swap", "character_switch", "relay_admin_required", "inventory_transfer"} else "other"
                 LOG.info("game_closed reason=%s", known_reason)
             commands = list(self.commands.values())[:4] if self.connected else []
             self.condition.notify_all()
@@ -376,6 +418,12 @@ class Store:
             return
         self.input_seen.append(turn_id)
         self.last_user_at = time.monotonic()
+        roster = self.snapshot.get("nearby_players", (self.snapshot.get("environment") or {}).get("players"))
+        owner_id = (self.snapshot.get("owner") or {}).get("userid")
+        LOG.info("player_input origin=%s sender_is_relay=%s same_shard=%s nearby=%s speaker_ghost=%s companion_ghost=%s",
+                 "assistant" if event.get("input_id") else "game", bool(owner_id and owner_id == speaker.get("userid")),
+                 speaker.get("same_shard") is not False,
+                 len(roster) if isinstance(roster, list) else "unknown", bool(speaker.get("ghost")), bool(self.snapshot.get("ghost")))
         self.notify("user", text=text, speaker=speaker.get("name"), input_id=event.get("input_id"))
         if self.busy and self.turn_source == "user" and (
                 not event.get("can_work") or getattr(self.adapter, "supports_work_chat", False) is True):
@@ -441,10 +489,12 @@ class Store:
                     work["followups"] = list(followups)
                 history = [{k: entry.get(k, "") for k in ("user", "assistant")} for entry in self.history
                            if user and entry.get("_memory_key") == user and entry.get("kind") == "user"][-3:]
+                snapshot = speaker_snapshot(self.snapshot, event)
+                self.decision_scene = snapshot.get("environment")
                 context = {"input_kind": "work_chat", "utterance": event["text"],
-                           "speaker": {k: speaker[k] for k in ("name", "character", "ghost") if k in speaker},
+                           "speaker": snapshot["speaker"],
                            "can_change": can_change, "work": work if can_change else {},
-                           "snapshot": dict(self.snapshot), "tools": [], "results": [], "history": history}
+                           "snapshot": snapshot, "tools": [], "results": [], "history": history}
                 revision = self.snapshot.get("revision", 0)
             self.notify("work_chat")
             decision = self.adapter.decide(context)
@@ -547,33 +597,21 @@ class Store:
                         raise PlanCancelled("控制意图已改变，停止旧规划")
                     # Snapshots are replaced wholesale. The only nested edits below
                     # are to a fresh speaker dictionary, never to the shared scene.
-                    snapshot = dict(self.snapshot)
+                    snapshot = speaker_snapshot(self.snapshot, input_event) if input_event else dict(self.snapshot)
                     self.decision_scene = snapshot.get("environment")
-                    current_owner = snapshot.get("owner") or {}
+                    current_owner = self.snapshot.get("owner") or {}
                     memory_key = speaker_id if input_event else current_owner.get("userid") or "local"
-                    can_work = True
-                    if input_event:
-                        speaker = dict(input_event["speaker"])
-                        leader = snapshot.get("leader") or {}
-                        if speaker_id and speaker.get("same_shard") is not False:
-                            for current in (current_owner, leader):
-                                if current.get("userid") == speaker_id:
-                                    speaker.update(current)
-                                    break
-                        snapshot["transport_owner"], snapshot["owner"] = snapshot.get("owner"), speaker
-                        snapshot["speaker"] = speaker
-                        if speaker.get("userid") != current_owner.get("userid"):
-                            snapshot["world_control"] = input_event.get("world_control", {})
-                        leader = snapshot.get("leader")
-                        can_work = not leader or leader.get("userid") == speaker.get("userid")
-                        snapshot["can_work"] = can_work
-                    snapshot["chat_channel"] = "nearby" if input_event and input_event.get("whisper") is True else "public"
+                    can_work = snapshot.get("can_work", True)
+                    snapshot.setdefault("chat_channel", "public")
                     if source == "ambient":
                         leader = snapshot.get("leader") or {}
                         can_work = not leader or leader.get("userid") == current_owner.get("userid")
                         snapshot["can_work"] = can_work
                     allowed = (NAMES if can_work else PUBLIC) if source == "user" else AMBIENT if can_work else AMBIENT & PUBLIC
                     allowed = allowed & self.supported
+                    if snapshot.get("ghost") or snapshot.get("dead"):
+                        allowed &= GHOST_TOOLS
+                        snapshot["can_work"] = False
                     if source == "user" and progress.action_only:
                         allowed = progress.action_tools(allowed)
                     context = {"utterance": text, "snapshot": snapshot,

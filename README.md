@@ -22,6 +22,6 @@
 ## 更多说明
 
 - 用法和换体规则见[玩家手册](docs/player-guide.md)。
-- 配置[本机助手](tools/companion_bridge/README.md)后，可以用语音或文字交代整批工作，比如「在附近砍 20 棵树，原木留地上」。制作或建造时，伙伴可以自行取料、加工和选址。工作时也能和伙伴聊天。「附近现场」可以查看伙伴上次决策时周围有哪些东西。上面的游戏指令无需助手。
+- 配置[本机助手](tools/companion_bridge/README.md)后，可以用语音或文字交代整批工作，比如「在附近砍 20 棵树，原木留地上」。制作或建造时，伙伴可以自行取料、加工和选址。公屏聊天可以跨越地上和洞穴，变成鬼魂后也能聊。「附近现场」可查看伙伴上次决策时身边的玩家和物品。上面的游戏指令无需助手。
 - [版本更新](https://github.com/Im-Chuyu/Journey-Together/releases) · [问题反馈](https://github.com/Im-Chuyu/Journey-Together/issues/new/choose) · [贡献指南](CONTRIBUTING.md)
 - 原创代码和配套文档采用 [MIT 许可](LICENSE)。封面、图标、语音和第三方内容见[素材与权利](ASSETS.md)。

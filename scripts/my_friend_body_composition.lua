@@ -24,6 +24,7 @@ local function LimitScan(out,budget)
         weed=true,plantable_hole=true,farm_debris=true,farm_plant=true,growth_stage=true,soil_moist=true,
         physical=true,physics_radius=true,deploy_radius=true,ground_hole=true,ground_target_blocker=true,
         burnt=true,burning=true,fire=true,burnable=true,building=true,boss=true,alive=true,health=true,ghost=true,
+        userid=true,same_shard=true,shard_id=true,character=true,
         distance=true,surface=true,platform=true,boat=true,shared_storage=true,reviver=true,
         contents=true,contents_limited=true,contents_matched=true,contents_offset=true,contents_next_offset=true,details_limited=true}
     for _,entity in ipairs(out.entities)do

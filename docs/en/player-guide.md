@@ -76,6 +76,8 @@ You can chat while the companion works or add a follow-up such as “Put the log
 
 The assistant’s nearby view (附近现场) lists visible entities within 32 units at the last model decision. Search by name or prefab and double-click for details. The companion checks storage on demand. Open the action log (动作记录) to check what was picked up or delivered.
 
+Choose 玩家 to see players and ghosts near the companion. A player speaking from another shard will be heard in public chat but won't appear on this list. Chat stays available even if both of you become ghosts. Death stops the companion's current task. You can give new orders after revival.
+
 In public game chat, address the companion by name. Typed or spoken input in the assistant needs no name. Public messages can cross connected shards, while giving an item, reviving someone or following a player requires the same shard. After updates, restart the assistant and re-enter the world. Browser users should also reload the extension and refresh the chat page. [Assistant reference in Chinese](../../tools/companion_bridge/README.md)
 
 ### Model requests and privacy

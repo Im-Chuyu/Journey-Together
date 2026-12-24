@@ -172,6 +172,14 @@ end
 function M.Public(actor, payload, input)
     return Send(actor.shard, {op = "public", id = actor.link, userid = actor.userid, payload = payload, input = input})
 end
+-- Use the paired player's authenticated route even while the first scene is
+-- in flight. The sender and the destination both come from the server link.
+function M.ForwardChat(player, text)
+    local link = outgoing[player]
+    if link == nil or link.world ~= TheWorld or link.target == nil then return false end
+    return Send(link.target, {op = "chat", id = link.id, userid = player.userid,
+        actor = Capture(player), text = text})
+end
 function M.ConsumeEcho(player, text, source, whisper)
     local link = outgoing[player]
     if link == nil then return false end
@@ -220,7 +228,7 @@ function M.Install(api, on, callbacks)
         elseif data.op == "connect" then
             local inst = TheWorld._my_friend
             if inst == nil or not inst:IsValid() or inst._my_friend_model_enabled ~= true
-                or inst:HasTag("playerghost") or not ValidCapture(data.actor, data.userid)
+                or not ValidCapture(data.actor, data.userid)
                 or type(data.code) ~= "string" or not data.code:match("^%d%d%d%d%d%d$")
                 or data.attempt ~= nil and (type(data.attempt) ~= "number" or data.attempt < 1
                     or data.attempt > 1000000 or data.attempt % 1 ~= 0) then return end
@@ -282,7 +290,16 @@ function M.Install(api, on, callbacks)
         else
             local actor = Actor(source, data)
             if actor == nil then return end
-            if data.op == "result" then
+            if data.op == "chat" then
+                local inst = TheWorld._my_friend
+                local state = inst ~= nil and inst._my_friend_body or nil
+                if state == nil or not M.Available(inst, actor)
+                    or state.owner ~= actor and (state.observers or {})[actor] == nil
+                    or not String(data.text, 2048) or not ValidCapture(data.actor, data.userid)
+                    or data.actor.identity ~= actor.identity or actor.requires_admin and not data.actor.admin then return end
+                Update(actor, data.actor)
+                require("my_friend_body_api").Input(inst, actor, data.text)
+            elseif data.op == "result" then
                 if not String(data.request, 160) then return end
                 local request = requests[data.request]
                 if request == nil or request.actor ~= actor then return end
