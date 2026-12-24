@@ -1,9 +1,7 @@
-## What changed?
+## What changed and why?
 
-Describe the player-visible change or the maintenance problem this solves.
-For translations, include the language and the files you updated.
+<!-- Target develop. Describe the scenario and its outcome. For translations, name the language and screens or commands affected. -->
 
 ## How did you check it?
 
-List the commands you ran or the steps you tried in game. For multiplayer
-changes, say whether you tested as the host or a remote client.
+<!-- Include the checks you ran and anything left untested. For multiplayer, specify host, dedicated server, or remote client and which shards were involved. -->

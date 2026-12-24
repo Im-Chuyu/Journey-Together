@@ -1,27 +1,37 @@
+<img align="right" src="../../friends.jpg" width="28%" alt="Two companions walking hand in hand along the coast at sunset">
+
 # Journey Together
 
-[Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3802676080) · [Player guide](player-guide.md) · [简体中文](../../README.md)
+[Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3802676080) · [Latest release](https://github.com/Im-Chuyu/Journey-Together/releases/latest) · [Player guide](player-guide.md) · [简体中文](../../README.md)
 
-<img src="../../friends.jpg" width="176" alt="Journey Together cover">
+Journey Together adds a companion to **Don't Starve Together**. Look for Wendy near the Florid Postern. Take her into the caves or leave her at camp to tend the fire, cook and put supplies away. When you get back, you can play a board game together.
 
-Journey Together adds a companion to **Don't Starve Together**. Look for Wendy near the Florid Postern when you first join. She can travel with you, help chop or plant trees, and put spare supplies away in chests while you’re away from camp. You can also open her panel and play a board game together.
+Following, gathering, combat and rescue work in game without an assistant or API key.
 
-## Installation
+## Meeting Wendy
 
-Subscribe on the Workshop and enable Journey Together under **Server Mods**. On a dedicated server with caves, enable it on both shards. For a manual install, see the [player guide](player-guide.md#installation-and-controls).
+Subscribe on Steam and enable Journey Together under **Server Mods**. On a dedicated server with caves, enable it on both shards. For manual installation, see the [player guide](player-guide.md#installation-and-controls).
 
-**Alt + right-click** opens the companion panel. **Alt+R** opens the command wheel. You can also give orders in chat. Use the companion's current name.
+**Alt + right-click** Wendy to see her inventory and affinity. **Alt + R** opens the command wheel. Right-click a slot to change its command. With English selected in the mod settings, try these messages in chat.
 
-| What to do | What to say |
+| Say this | What happens |
 | --- | --- |
-| Ask her to follow, at 25 affinity or higher | Wendy, follow me |
-| Ask her to wait | Wendy, stay here |
-| Mark your current spot as camp | Wendy, this is home |
-| Ask her to chop trees, above 50 affinity | Wendy, chop trees |
+| Wendy, follow me | At 25 affinity or higher, she joins you. |
+| Wendy, stay here | She waits where she is. |
+| Wendy, this is home | She marks your current position as the center of camp. |
+| Wendy, chop trees | Above 50 affinity, she helps cut down nearby trees. |
 
-## More help
+If you rename her, use her new name in chat. Each player has their own affinity with her. [Friendship and orders](player-guide.md#friendship-and-orders) · [Disconnecting during a body exchange](player-guide.md#disconnecting-during-a-body-exchange) · [Combat and revival](player-guide.md#combat-and-revival)
 
-- See the [player guide](player-guide.md) for multiplayer, body swaps and character abilities.
-- With the [local assistant](player-guide.md#optional-local-assistant), you can type or speak a request like “Chop down 20 nearby trees and leave the logs on the ground.” The companion can gather and refine materials for a build. Public chat works across shards and as ghosts. The nearby view shows players and items around the companion at its last decision. The commands above work without the assistant.
-- [Release notes](https://github.com/Im-Chuyu/Journey-Together/releases) · [Report a bug](https://github.com/Im-Chuyu/Journey-Together/issues/new/choose) · [Contributing](contributing.md)
-- Original code and its documentation are available under the [MIT license](../../LICENSE). See [asset rights](../../ASSETS.md) for the cover, icon files, audio, and third-party material.
+## Voice and text chat
+
+The [optional assistant](player-guide.md#optional-local-assistant) lets you give a more specific order, like “Chop down 20 trees and leave the logs on the ground.” While Wendy works, you can ask who’s nearby. Address her by name in public chat to reach her from another shard.
+
+[Setup and server options](player-guide.md#optional-local-assistant) · [Data and privacy](player-guide.md#model-requests-and-privacy)
+
+## Feedback and development
+
+- [Report a bug](https://github.com/Im-Chuyu/Journey-Together/issues/new?template=bug_report.yml) · [Suggest a change](https://github.com/Im-Chuyu/Journey-Together/issues/new?template=feature_request.yml) · [Report a security issue privately](../../SECURITY.md)
+- [Contribute code or translations](contributing.md) · [Developer reference (Chinese)](../DEVELOPER.md) · [Action API (Chinese)](../BODY_API.md)
+
+The [MIT license](../../LICENSE) covers original code and documentation. See [asset rights](../../ASSETS.md) for the cover, icons, audio and third-party material.

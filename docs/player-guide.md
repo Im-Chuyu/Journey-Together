@@ -4,7 +4,11 @@
 
 ## 安装与设置
 
-在世界的服务器模组列表启用「一路同行」。如果使用 GitHub 源码，把解压出的模组文件夹放进游戏的 `mods/`，确认打开该文件夹就能看到 `modinfo.lua` 和 `modmain.lua`。每位玩家与服务器需要相同版本，专服的地面和洞穴分别配置。
+**Steam 安装**　在[创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3802676080)订阅，等下载完成，在房间的「服务器模组」列表启用「一路同行」。
+
+**手动安装**　在 [GitHub Releases](https://github.com/Im-Chuyu/Journey-Together/releases/latest) 的 Assets 中下载以 `Journey-Together-` 开头的安装包，解压到游戏的 `mods/` 目录。正确路径是 `mods/my_friends/modinfo.lua`，同一层还有 `modmain.lua`。更新时保留自己的 `AssistantAPI.json` 和助手本地数据。创意工坊和手动安装的副本只启用一个。
+
+服务器和所有玩家使用相同版本。专服开了洞穴时，地表和洞穴都要启用并更新模组。更新后重启服务器和本机助手，再进入世界。
 
 伙伴首次生成时默认是温蒂，位置优先选择绚丽之门等世界入口。重进已有世界会恢复原来的伙伴。角色选择包括原版角色和已加载的模组角色，第三方角色的自定义库存、动作或装备可能影响兼容性。
 

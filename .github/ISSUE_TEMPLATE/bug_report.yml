@@ -28,6 +28,7 @@ body:
       options:
         - 地表 / Forest
         - 洞穴 / Caves
+        - 玩家和伙伴分处地表与洞穴 / Player and companion on different shards
         - 切换分片时 / While switching shards
         - 不确定或无关 / Unsure or not applicable
   - type: dropdown
@@ -40,6 +41,16 @@ body:
         - DeepSeek 网页 / DeepSeek web
         - 豆包网页 / Doubao web
         - 其他或不确定 / Other or unsure
+  - type: dropdown
+    id: transport
+    attributes:
+      label: 助手运行位置 / Where the assistant runs
+      description: 只在使用助手时填写。 / Only needed for assistant issues.
+      options:
+        - 房主电脑 / Host computer
+        - 专服本机 / Dedicated server
+        - 管理员电脑中继 / Admin client relay
+        - 不确定 / Unsure
   - type: textarea
     id: reproduction
     attributes:

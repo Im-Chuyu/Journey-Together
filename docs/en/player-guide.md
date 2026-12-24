@@ -4,7 +4,11 @@
 
 ## Installation and controls
 
-Enable Journey Together under **Server Mods**. If you downloaded the source, extract it into the game's `mods/` directory. Check that `modinfo.lua` and `modmain.lua` sit directly inside the mod folder. Everyone on the server needs the same version. Enable the mod in both the forest and caves on a dedicated server.
+**Steam Workshop.** [Subscribe on Steam](https://steamcommunity.com/sharedfiles/filedetails/?id=3802676080), wait for the download to finish and enable Journey Together under **Server Mods**.
+
+**Manual installation.** Open the [latest release](https://github.com/Im-Chuyu/Journey-Together/releases/latest). Under Assets, download the ZIP whose name starts with `Journey-Together-` and extract it into the game's `mods/` directory. Check that `mods/my_friends/modinfo.lua` and `modmain.lua` are in the same folder. Keep your own `AssistantAPI.json` and local assistant data when updating. Enable only one copy of the mod.
+
+The server and all players need the same version. Update and enable the mod on both the forest and cave shards. Restart the server and any running assistant before rejoining.
 
 Your first companion is Wendy, usually near the Florid Postern or another world entrance. An existing world restores its saved companion. You can choose a vanilla character or one supplied by another loaded mod. Compatibility depends on the character's custom inventory, equipment and actions.
 

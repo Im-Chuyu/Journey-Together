@@ -1,0 +1,17 @@
+name: 功能建议 / Feature request
+description: 说说你希望伙伴在游戏里怎么做。 / Describe what you would like the companion to do.
+body:
+  - type: textarea
+    id: situation
+    attributes:
+      label: 游戏场景 / Situation
+      description: 在什么情况下遇到了不便？ / What were you trying to do in game?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 希望的行为 / Suggested behavior
+      description: 可以举一条指令或一次互动的例子。 / An example command or interaction is helpful.
+    validations:
+      required: true

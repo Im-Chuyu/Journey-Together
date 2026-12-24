@@ -145,7 +145,7 @@ python -B -m tools.companion_bridge --adapter "D:\自己的配置\my_model.py"
 
 服务器和客户端均需更新模组。一台 Windows 电脑运行助手和网页即可为房间处理模型对话；公屏发言身份与运行助手的玩家分开。仍是一个逻辑伙伴、一个控制会话，身体任务一次执行一个；没有多伙伴或动态 3D 语音分发。无需开放公网端口。客户端转发已有定向模拟回归，真实远程客户端仍待实测。
 
-专服设置 `model_dedicated_transport="admin_client"` 后，通过管理员客户端中继（支持不同分片），使用服务端管理员标志和配对码校验。专服回环自动配对在此模式下暂停。管理员身份取消或玩家离开时，原连接失效，过期回执不会执行动作。公屏权限继续由真实发言者决定。配对步骤见[管理员网页助手](https://github.com/Im-Chuyu/Journey-Together/blob/main/tools/companion_bridge/README.md#云服使用管理员电脑的网页助手)。
+专服设置 `model_dedicated_transport="admin_client"` 后，由管理员电脑上的助手接入 API 或网页。服务端校验管理员身份和配对码，暂停专服回环自动配对。管理员失去权限或离开时，原连接失效，过期回执不会执行动作。跨分片公屏请求仍按实际发言者校验权限。配对步骤见[云服管理员中继](https://github.com/Im-Chuyu/Journey-Together/blob/main/tools/companion_bridge/README.md#云服管理员中继)。
 
 ## 原生右键与道具组合能力
 
