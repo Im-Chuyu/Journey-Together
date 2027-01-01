@@ -216,7 +216,7 @@ end
 
 function M.OnDecision(inst, task)
     local kinds = {follow = "follow", catch_up = "follow", catch_up_mount = "ride_chase", free = "idle",
-        construction_wait = "idle", light_wait = "idle", combat = "fight",
+        construction_wait = "idle", hold_position = "idle", light_wait = "idle", combat = "fight",
         assist = "fight", escape = "flee", vigil = "vigil"}
     local kind = kinds[task]
     if task == "temperature" and require("my_friend_survival_ai").GetThermalNeed(inst) == "hot" then

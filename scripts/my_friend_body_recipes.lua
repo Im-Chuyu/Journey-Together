@@ -307,6 +307,7 @@ function M.Capabilities(inst)
     return {character = inst.prefab, item_actions = uses, native_actions = "query_actions", native_execution = "perform_action", reader = reader, pocketwatchcaster = watch,
         recipes = "query_recipe", equipment_slots = slots, role = require("my_friend_body_characters").Catalogue(inst),
         native_commands = require("my_friend_body_command_catalog").Get(inst),
+        emotes = require("my_friend_emotes").Catalogue(inst),
         notes = "role.actions are callable using character_skill; role.automatic lists existing autonomous/passive support, not forced commands. Other characters use only their advertised native item actions and recipes."}
 end
 return M

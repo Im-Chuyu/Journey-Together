@@ -34,6 +34,10 @@ Travel between the forest and caves and character selection at the portal preser
 
 A base covers a radius of 48 units. Your companion remembers nearby cookpots, ice boxes, salt boxes and chests. Marking camp lets you carry on travelling together. Once off duty she may rest on a free chair.
 
+“Wendy, stay here” or **Hold Position** on the wheel marks where she is standing and keeps your camp in memory. She can step away for safety, food or a rescue and return when it’s safe. Say “Wendy, follow me” to leave together. For a short pause, the built-in “Wendy, wait for me” order lasts about five seconds.
+
+With the model connected, ask her to do the chicken dance or blow a kiss. You can also name the gesture in your request, such as `/chicken` or `/kiss`. Petting a beefalo requires riding it, and tipping a hat requires wearing one.
+
 - **Equipment.** At a player-designated base, a companion short of protection can use accessible materials to make a Football Helmet and Ham Bat, or try a Log Suit and Spear. Normal crafting requirements apply.
 - **Food and weather.** A hungry companion looks for food their character can eat and can collect a finished dish when safe. Warly can cook at low hunger if he has no suitable carried food. Below 65% hunger, Wortox prefers pocket souls above a reserve of ten. Companions also use equipment to keep warm or dry.
 - **Storage.** When idle, your companion puts spare supplies, gems, gears and trinkets in nearby chests. She prefers matching stacks and can use accessible chests throughout a camp you marked. She keeps provisions, useful gear and character essentials. Items you put in her inventory get eight minutes of protection. A tidy order makes room for ground loot by putting away excess supplies first.

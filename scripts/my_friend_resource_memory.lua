@@ -35,11 +35,11 @@ end
 
 function M.Products(entity)
     local c = entity.components or {}
-    if c.inventoryitem ~= nil and c.inventoryitem.owner == nil then
+    if c.inventoryitem ~= nil and c.inventoryitem.owner == nil and type(entity.prefab) == "string" then
         return { [entity.prefab] = 1 }
     end
     local result = {}
-    if c.pickable ~= nil and c.pickable:CanBePicked() and c.pickable.product ~= nil then
+    if c.pickable ~= nil and type(c.pickable.product) == "string" and c.pickable:CanBePicked() then
         result[c.pickable.product] = 1
     end
     if c.workable ~= nil and c.workable:CanBeWorked() then
@@ -121,7 +121,15 @@ function M.Save(inst, now)
     for _, cell in pairs(inst._my_friend_resource_memory or {}) do
         local age = math.max(0, now - cell.seen)
         if age <= M.MAX_AGE and #result < M.MAX_CELLS then
-            result[#result + 1] = { x = cell.x, z = cell.z, age = age, counts = cell.counts }
+            -- A modded product may be a live netvar instead of a prefab name.
+            -- Only plain prefab/count pairs can be used after loading.
+            local counts = {}
+            for prefab, count in pairs(cell.counts or {}) do
+                if type(prefab) == "string" and type(count) == "number" and count > 0 and count < math.huge then
+                    counts[prefab] = count
+                end
+            end
+            result[#result + 1] = {x = cell.x, z = cell.z, age = age, counts = counts}
         end
     end
     return result

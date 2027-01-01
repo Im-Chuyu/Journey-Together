@@ -34,11 +34,15 @@ local function VoiceIndex(key, index)
     return "fs" .. bank .. "/fs" .. bank .. "/fn" .. number, number
 end
 
+local function IsCompanion(inst)
+    return inst ~= nil and inst:IsValid() and inst._my_friend_is_companion == true
+        and inst:HasTag("my_friend")
+        and not inst._my_friend_possess_parked
+end
+
 local function CanPlayLine(inst)
     return UsesCustomVoice() and TheWorld ~= nil and TheWorld.ismastersim
-        and inst ~= nil and inst:IsValid()
-        and inst._my_friend_is_companion == true
-        and not inst._my_friend_possess_parked
+        and IsCompanion(inst)
         and not (inst:HasTag("playerghost") and inst.components.health ~= nil
             and not inst.components.health:IsDead())
         and inst.SoundEmitter ~= nil
@@ -48,7 +52,7 @@ local function ClearLines(inst)
     local state = inst._my_friend_voice_lines
     if state ~= nil and state.task ~= nil then state.task:Cancel() end
     inst._my_friend_voice_lines = nil
-    if inst:IsValid() and inst.SoundEmitter ~= nil then inst.SoundEmitter:KillSound(LINE_CHANNEL) end
+    if state ~= nil and inst:IsValid() and inst.SoundEmitter ~= nil then inst.SoundEmitter:KillSound(LINE_CHANNEL) end
 end
 
 local PumpLines
@@ -119,12 +123,7 @@ function M.Stop(inst, instant)
         inst._my_friend_voice_task:Cancel()
         inst._my_friend_voice_task = nil
     end
-    if inst.SoundEmitter ~= nil then
-        if UsesCustomVoice() then
-            -- SGwilson uses the "talk" channel for the character's built-in
-            -- voice. It must not overlap the custom dialogue event.
-            inst.SoundEmitter:KillSound("talk")
-        end
+    if inst:IsValid() and inst.SoundEmitter ~= nil then
         local ending = inst:HasTag("playerghost") and inst.endghosttalksound or inst.endtalksound
         if not instant and ending ~= nil and inst.SoundEmitter:PlayingSound(CHANNEL) then
             inst.SoundEmitter:PlaySound(ending)
@@ -134,16 +133,15 @@ function M.Stop(inst, instant)
 end
 
 function M.Play(inst, data)
-    if not TheWorld.ismastersim or not inst:HasTag("my_friend") or inst.SoundEmitter == nil
+    if not M.enabled or not TheWorld.ismastersim or not IsCompanion(inst) or inst.SoundEmitter == nil
         or TheWorld.speechdisabled or inst:HasTag("mime")
         or inst.sg ~= nil and inst.sg:HasStateTag("sleeping") then return end
     local ghost = inst:HasTag("playerghost")
     if not ghost and inst.components.health ~= nil and inst.components.health:IsDead() then return end
-    if UsesCustomVoice() then
-        -- The custom line is started by PlayLine.  Stop the stategraph's
-        -- built-in talk channel so it cannot overlap the custom clip.
-        inst.SoundEmitter:KillSound("talk")
-        inst.SoundEmitter:KillSound(CHANNEL)
+    -- ProtectStategraph already suppresses the companion's built-in ontalk.
+    -- Do not stop the game's "talk" channel, even during a body swap.
+    if UsesCustomVoice() or GetTime() < (inst._my_friend_body_speaking or 0) then
+        if inst._my_friend_voice_task ~= nil then M.Stop(inst, true) end
         return
     end
     -- English and all other language modes keep the original character voice.
@@ -160,7 +158,8 @@ function M.Play(inst, data)
 end
 
 function M.Configure(inst)
-    if not TheWorld.ismastersim or inst._my_friend_voice_configured then return end
+    if not TheWorld.ismastersim or not M.enabled or not IsCompanion(inst)
+        or inst._my_friend_voice_configured then return end
     inst._my_friend_voice_configured = true
     inst:ListenForEvent("ontalk", M.Play)
     inst:ListenForEvent("donetalking", function() M.Stop(inst) end)

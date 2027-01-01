@@ -341,7 +341,8 @@ function M.Prepare(inst, state, job)
     elseif skill == "dismount" then
         return true
     elseif skill == "emote" then
-        if require("my_friend_emotes").BodyData(a.emote) == nil then return false, "unknown_emote" end
+        job.emote = require("my_friend_emotes").Resolve(a.emote)
+        if job.emote == nil then return false, "unknown_emote" end
     elseif skill == "revive" then
         local target, item = Resolve(job, "target"), Resolve(job, "item")
         if not Policy.IsLocalPlayer(target) then return false, "invalid_revive_target" end
@@ -936,10 +937,23 @@ function M.GetAction(inst, state, job)
         if skill == "dismount" then Done(inst, job, {riding = false}); return end
     end
     if skill == "emote" then
-        local emotes = require("my_friend_emotes")
-        local data = emotes.BodyData(a.emote)
-        if not emotes.PlayBody(inst, data) then Fail(inst, job, "emote_unavailable"); return end
-        Done(inst, job, {emote = a.emote, played = true}); return
+        if job.stage ~= "playing_emote" then
+            local ok, reason = require("my_friend_emotes").PlayBody(inst, job.emote)
+            if not ok then Fail(inst, job, reason); return end
+            job.stage = "playing_emote"
+            inst.sg.statemem.my_friend_emote_id = job.id
+            job.emote_until = GetTime() + 8
+            return
+        end
+        if inst.sg.currentstate.name == "emote" and inst.sg.statemem.my_friend_emote_id == job.id then
+            if GetTime() < job.emote_until then return end
+            Fail(inst, job, "emote_timeout")
+        elseif inst.sg.currentstate.name == "idle" then
+            Done(inst, job, {emote = job.emote, played = true})
+        else
+            Fail(inst, job, "emote_interrupted")
+        end
+        return
     elseif skill == "revive" then
         local ghost, item = Resolve(job, "target"), Resolve(job, "item")
         if ghost == nil then Fail(inst, job, "target_lost"); return end

@@ -1,7 +1,5 @@
--- Manual home sites ("wait here" / "this is home") and the reduced behaviour
--- of a companion that joined a world which is already well past day 200.
--- Both cases share one rule: never lay out or build a base, just live around
--- a fixed point and keep the normal survival behaviours.
+-- A temporary waiting point takes precedence for movement only. The real
+-- home and construction state stay available to saves and base queries.
 local M = {}
 
 M.WANDER_RADIUS = 32
@@ -25,12 +23,13 @@ local ASK_CANT_TAGS = {
 }
 
 function M.Get(inst)
-    local home = inst ~= nil and inst._my_friend_home or nil
+    local home = inst ~= nil and (inst._my_friend_hold_point or inst._my_friend_home) or nil
     if home == nil or type(home.x) ~= "number" or type(home.z) ~= "number" then return end
     return Vector3(home.x, 0, home.z)
 end
 
 function M.Mode(inst)
+    if inst ~= nil and inst._my_friend_hold_point ~= nil then return "hold" end
     local home = inst ~= nil and inst._my_friend_home or nil
     return home ~= nil and home.mode or nil
 end
@@ -65,11 +64,18 @@ function M.IsPointInRange(inst, point)
     return (point.x - home.x)^2 + (point.z - home.z)^2 <= limit * limit
 end
 
+local function BaseSite(inst)
+    local site = inst._my_friend_home
+    local manual = site ~= nil and site.mode == "base"
+    local base = manual and site or site == nil and inst._my_friend_base or nil
+    if base ~= nil and type(base.x) == "number" and type(base.z) == "number" then
+        return base, manual, manual and M.MANUAL_BASE_RADIUS or M.AUTO_BASE_STRUCTURE_RANGE
+    end
+end
+
 function M.IsInBase(inst, point)
-    local mode = M.Mode(inst)
-    local base = mode == "base" and M.Get(inst) or mode == nil and inst._my_friend_base or nil
-    if base == nil or (mode == nil and not base.complete) or base.x == nil or base.z == nil then return false end
-    local radius = mode == "base" and M.MANUAL_BASE_RADIUS or M.AUTO_BASE_STRUCTURE_RANGE
+    local base, manual, radius = BaseSite(inst)
+    if base == nil or not manual and not base.complete then return false end
     return (point.x - base.x)^2 + (point.z - base.z)^2 <= radius^2
 end
 
@@ -86,23 +92,20 @@ function M.Status(inst)
         home={known=true,mode=mode,position={x=point.x,z=point.z},radius=radius,
             distance=distance,within_range=distance<=radius,strict=M.IsStrict(inst)}
     end
-    local manual = mode=="base" and point~=nil
-    local automatic = point==nil and base~=nil and type(base.x)=="number" and type(base.z)=="number"
-    if not manual and not automatic then return {known=false},home end
-    local centre=manual and point or base
-    local radius=manual and M.MANUAL_BASE_RADIUS or M.AUTO_BASE_STRUCTURE_RANGE
+    local centre, manual, radius = BaseSite(inst)
+    if centre == nil then return {known=false},home end
     local distance=math.sqrt((position.x-centre.x)^2+(position.z-centre.z)^2)
     return {known=true,source=manual and "manual" or "automatic",position={x=centre.x,z=centre.z},
         radius=radius,distance=distance,at_base=distance<=radius,
-        return_distance=point~=nil and M.ReturnDistance(inst) or M.AUTO_BASE_RETURN_DISTANCE,
+        return_distance=manual and radius - (M.WANDER_RADIUS - M.RETURN_DISTANCE) or M.AUTO_BASE_RETURN_DISTANCE,
         phase=base~=nil and base.phase or nil,complete=base~=nil and base.complete==true},home
 end
 
 -- A manual home replaces the automatic site outright; the companion keeps
 -- whatever it already built but never lays out a new base again.
 function M.Apply(inst)
-    local point = M.Get(inst)
-    if point == nil then return end
+    local point = inst._my_friend_home
+    if point == nil or point.mode == "hold" then return end
     inst._my_friend_base = {
         x = point.x,
         z = point.z,
@@ -138,10 +141,11 @@ end
 
 function M.Set(inst, point, mode)
     if inst == nil or point == nil then return false end
+    if mode == "hold" then return M.Hold(inst, point) end
     -- A chosen home retires automatic construction. Combat interruptions do
     -- not pass here and may still resume their unfinished prototype trip.
     inst._my_friend_pending_recipe = nil
-    inst._my_friend_hold_memory = nil
+    inst._my_friend_hold_point = nil
     inst._my_friend_home = {x = point.x, z = point.z, mode = mode or "base"}
     M.Apply(inst)
     if M.Mode(inst) == "base" then
@@ -156,24 +160,20 @@ function M.Set(inst, point, mode)
     return true
 end
 
--- Automatic waiting during a disconnect/portal change must not forget the
--- player's base. Explicit home commands still replace the chosen site.
-function M.Hold(inst)
-    local saved = inst._my_friend_hold_memory
-    if saved == nil then
-        saved = {}
-        require("my_friend_base_ai").OnSave(inst, saved)
-    end
-    M.Set(inst, inst:GetPosition(), "hold")
-    inst._my_friend_hold_memory = saved
+function M.Hold(inst, point, automatic)
+    point = point or inst:GetPosition()
+    inst._my_friend_hold_point = {x = point.x, z = point.z, automatic = automatic == true}
+    inst._my_friend_hold_retry = nil
+    inst._my_friend_world_resource_query = nil
+    inst._my_friend_pending_recipe = nil
+    inst._my_friend_replan_requested = true
+    return true
 end
 
 function M.Resume(inst)
-    local saved = inst._my_friend_hold_memory
-    if saved == nil then return end
-    inst._my_friend_hold_memory = nil
-    inst._my_friend_base = nil
-    require("my_friend_base_ai").OnLoad(inst, saved)
+    if inst._my_friend_hold_point == nil then return end
+    inst._my_friend_hold_point = nil
+    inst._my_friend_world_resource_query = nil
     inst._my_friend_replan_requested = true
 end
 
@@ -183,7 +183,7 @@ end
 
 -- True when the companion must not run the base construction planner.
 function M.NoConstruction(inst)
-    return inst ~= nil and (inst._my_friend_home ~= nil or M.IsLateJoin(inst))
+    return inst ~= nil and (inst._my_friend_hold_point ~= nil or inst._my_friend_home ~= nil or M.IsLateJoin(inst))
 end
 
 function M.IsPickupPermitted(inst)
@@ -283,7 +283,7 @@ function M.UpdateAsk(inst)
 end
 
 function M.Save(inst, data)
-    data.my_friend_hold_memory = inst._my_friend_hold_memory
+    data.my_friend_hold_point = inst._my_friend_hold_point
     local home = inst._my_friend_home
     if home ~= nil and type(home.x) == "number" and type(home.z) == "number" then
         data.my_friend_home = {x = home.x, z = home.z, mode = home.mode}
@@ -292,13 +292,30 @@ function M.Save(inst, data)
     if M.IsPickupPermitted(inst) then data.my_friend_pickup_permitted = true end
 end
 
+-- Older saves used a synthetic base while waiting. Only automatic waits
+-- carried a backup. Never promote the synthetic coordinates to a real base.
+function M.SavedSites(data)
+    if data == nil then return end
+    local home = data.my_friend_home
+    if type(home) == "table" and home.mode == "hold" then
+        local saved = type(data.my_friend_hold_memory) == "table" and data.my_friend_hold_memory or {}
+        return saved.my_friend_base, saved.my_friend_home, {x = home.x, z = home.z,
+            automatic = data.my_friend_hold_memory ~= nil}
+    end
+    return data.my_friend_base, home, data.my_friend_hold_point
+end
+
 function M.Load(inst, data)
-    inst._my_friend_hold_memory = data ~= nil and data.my_friend_hold_memory or nil
-    local home = data ~= nil and data.my_friend_home or nil
+    local _, home, hold = M.SavedSites(data)
+    inst._my_friend_hold_point = nil
+    if type(hold) == "table" and type(hold.x) == "number" and type(hold.z) == "number"
+        and math.abs(hold.x) < math.huge and math.abs(hold.z) < math.huge then
+        inst._my_friend_hold_point = {x = hold.x, z = hold.z, automatic = hold.automatic == true}
+    end
     if type(home) == "table" and type(home.x) == "number" and type(home.z) == "number"
         and home.x == home.x and home.z == home.z then
         inst._my_friend_home = {x = home.x, z = home.z,
-            mode = (home.mode == "hold" or home.mode == "roam") and home.mode or "base"}
+            mode = home.mode == "roam" and "roam" or "base"}
     else
         inst._my_friend_home = nil
     end

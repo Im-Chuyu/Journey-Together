@@ -29,30 +29,14 @@ local function PlayerOwnsCharacter(player, prefab)
     return require("my_friend_skins").Owns(player, prefab .. "_none")
 end
 
-local function SafeSkinForPlayer(player, prefab, skin)
-    local default = DefaultSkin(prefab)
-    if type(skin) ~= "string" or skin == "" or skin == prefab
-        or skin == prefab .. "_none" then return default end
-    return require("my_friend_skins").Owns(player, skin) and skin or default
-end
+local Skins = require("my_friend_skins")
+local SaveSkin = Skins.Capture
 
--- Skin data captured from an entity has already passed the server-side
--- wardrobe validation. Do not require the asynchronous client ownership
--- report again during a body exchange; it may not have arrived yet after
--- joining or reopening the wardrobe. Reject only a skin for another prefab.
-local function SkinBelongsToCharacter(prefab, skin)
-    if type(prefab) ~= "string" or type(skin) ~= "string" or skin == "" then return false end
-    if skin == prefab or skin == prefab .. "_none" then return true end
-    local data = type(GetSkinData) == "function" and GetSkinData(skin) or nil
-    if type(data) == "table" and type(data.base_prefab) == "string" then
-        return data.base_prefab == prefab
-    end
-    return skin:sub(1, #prefab + 1) == prefab .. "_"
-end
-
-local function SkinForBody(player, prefab, skin)
-    return SkinBelongsToCharacter(prefab, skin)
-        and skin or SafeSkinForPlayer(player, prefab, skin)
+-- Captured outfits already passed wardrobe validation. Ownership alone
+-- cannot make a base skin from another character compatible with this one.
+local function SkinForBody(prefab, skin)
+    if Skins.BelongsToCharacter(skin, prefab) then return skin end
+    return DefaultSkin(prefab)
 end
 
 local function World()
@@ -204,29 +188,19 @@ end
 local SaveSkillTree = require("my_friend_skills").Save
 local ApplySkillTree = require("my_friend_skills").Apply
 
-local function LoadBodyTraits(inst, body, skill_data)
+local function LoadBodyTraits(inst, body)
     if body ~= nil and body.wx78 ~= nil and inst.prefab == "wx78" then
         LoadMeters(inst, body.meters)
         if body.wx78.sockets ~= nil then WX78.TakeSockets(inst) end
-        ApplySkillTree(inst, skill_data or body.skill_data)
+        ApplySkillTree(inst, body.skill_data)
         WX78.Load(inst, body.wx78, function() LoadMeters(inst, body.meters) end)
     else
         LoadMeters(inst, body ~= nil and body.meters or nil)
-        ApplySkillTree(inst, skill_data or body ~= nil and body.skill_data or nil)
+        -- Wendy's skill callbacks need the ghost from this body, not the
+        -- provisional ghost spawned by the new character.
+        Abigail.LoadBody(inst, body ~= nil and body.abigail or nil)
+        ApplySkillTree(inst, body ~= nil and body.skill_data or nil)
     end
-    Abigail.LoadBody(inst, body ~= nil and body.abigail or nil)
-end
-
-local function SaveSkin(inst)
-    local skinner = inst.components.skinner
-    if skinner == nil then return end
-    local clothing = skinner:GetClothing()
-    local skin_name = skinner.skin_name
-    if (type(skin_name) ~= "string" or skin_name == "") and clothing ~= nil then
-        skin_name = clothing.base
-    end
-    return {skin_name = skin_name, clothing = clothing,
-        skin_mode = skinner.skintype, owner = inst._my_friend_skin_owner or inst.userid}
 end
 
 local function SaveAffinity(inst)
@@ -267,6 +241,14 @@ local function CaptureCompanionState(sess, friend)
     sess.companion_name = friend:GetDisplayName()
 end
 
+local function CaptureBody(inst)
+    return {
+        inv = CaptureInventory(inst), meters = SaveMeters(inst),
+        skill_data = SaveSkillTree(inst), wx78 = WX78.Save(inst),
+        abigail = Abigail.SaveBody(inst), custom_name = inst._my_friend_custom_name,
+    }
+end
+
 local function CaptureTemporary(sess)
     local friend = sess.temporary_companion
     if friend == nil or not friend:IsValid() then return end
@@ -276,12 +258,7 @@ local function CaptureTemporary(sess)
     sess.player_prefab = friend.prefab
     sess.temporary_companion_id = friend._my_friend_id
     sess.player_skin_data = SaveSkin(friend)
-    sess.player_body = {
-        inv = CaptureInventory(friend), meters = SaveMeters(friend),
-        skill_data = SaveSkillTree(friend), custom_name = friend._my_friend_custom_name,
-        wx78 = WX78.Save(friend),
-        abigail = Abigail.SaveBody(friend),
-    }
+    sess.player_body = CaptureBody(friend)
     sess.companion_pet_data = friend.components.petleash ~= nil
         and friend.components.petleash:OnSave() or nil
 end
@@ -317,9 +294,9 @@ local function StartSwap(player, prefab, skin, trusted)
         -- SeamlessPlayerSwapper treats nil as "reuse whatever the current
         -- body reports". Always send an explicit target-character skin so a
         -- body exchange cannot inherit the previous body's default build.
-        local target_skin = SkinForBody(player, prefab, skin)
+        local target_skin = SkinForBody(prefab, skin)
         sw.swap_data[prefab] = {
-            skin_base = target_skin or DefaultSkin(prefab),
+            skin_base = target_skin,
         }
     end
     -- Finish a spawn fade while its controller still exists. Native swapping
@@ -389,15 +366,15 @@ end
 local function CaptureBorrowed(player)
     local x, _, z = player.Transform:GetWorldPosition()
     return {
-        body = {inv = CaptureInventory(player), meters = SaveMeters(player),
-            skill_data = SaveSkillTree(player), wx78 = WX78.Save(player), abigail = Abigail.SaveBody(player)},
+        body = CaptureBody(player),
         prefab = player.prefab, skin = SaveSkin(player), position = {x = x, z = z},
     }
 end
 
 local function CaptureActiveSession(sess, player)
     if sess == nil or player == nil or not player:IsValid() or sess.phase ~= nil
-        or player._my_friend_return_waiting or SessionFor(player) ~= sess then return end
+        or sess._needs_restore or sess._restore_pending or player._my_friend_return_waiting
+        or SessionFor(player) ~= sess then return end
     local borrowed = CaptureBorrowed(player)
     sess.active_body, sess.active_position = borrowed.body, borrowed.position
     sess.active_prefab, sess.active_skin_data = borrowed.prefab, borrowed.skin
@@ -516,6 +493,10 @@ function M.LoadWorld(world, data)
     world._my_friend_possessions = data ~= nil and data.my_friend_possessions or {}
     for userid, sess in pairs(world._my_friend_possessions) do
         sess.userid = userid
+        if sess.companion_body ~= nil and sess.companion_body.skill_data == nil then
+            sess.companion_body.skill_data = sess.companion_skill_data
+        end
+        sess.companion_skill_data = nil
         Offline.Token(sess)
         sess._from_save = true
         sess._needs_restore = not sess.player_migrated and not sess.portal_reroll and sess.active_body ~= nil or nil
@@ -600,11 +581,14 @@ local function PreserveInterruptedSwap(world, sess)
     Offline.Start(world)
 end
 
-local function AfterSwap(sess, player, callback)
+local function AfterSwap(sess, player, body, callback)
     -- Server spawning precedes the remote HUD/classified handover. Keep the
     -- session locked until the native client activation handshake completes.
     -- World-owned tasks also clean up when the player disconnects mid-swap.
     local world = World()
+    if body ~= nil and body.skill_data ~= nil then
+        require("my_friend_skills").Stage(player, body.skill_data)
+    end
     local function Finish()
         if Sessions()[sess.userid or player.userid] ~= sess then return end
         if not player:IsValid() or player._despawning then
@@ -700,6 +684,8 @@ RestoreCompanion = function(sess, body, x, z, record, is_player_body, prepared)
         require("my_friend_base_ai").OnLoad(friend, deepcopy(sess.friend_memory))
         require("my_friend_wathgrithr").Load(friend, sess.friend_memory)
         require("my_friend_wickerbottom").Load(friend, sess.friend_memory)
+    elseif sess.friend_home ~= nil and sess.friend_home.mode == "hold" then
+        require("my_friend_home").Hold(friend, sess.friend_home)
     elseif sess.friend_home ~= nil then
         friend._my_friend_home = {
             x = sess.friend_home.x,
@@ -734,7 +720,7 @@ local function FinishRestoredSession(sess, player)
     MarkPossessedPlayer(player, sess)
     sess._restore_pending = true
     if world ~= nil then world._my_friend_possession_active = true end
-    AfterSwap(sess, player, function(inst)
+    AfterSwap(sess, player, sess.active_body, function(inst)
         if not inst:IsValid() or SessionFor(inst) ~= sess then return end
         local body = sess.active_body
         LoadInventory(inst, body.inv)
@@ -801,10 +787,10 @@ local function FinishSwap(_, player)
         MarkPossessedPlayer(player, sess)
         local world = World()
         if world ~= nil then world._my_friend_possession_active = true end
-        AfterSwap(sess, player, function(inst)
+        AfterSwap(sess, player, sess.companion_body, function(inst)
             if not inst:IsValid() or SessionFor(inst) ~= sess then return end
             LoadInventory(inst, sess.companion_body ~= nil and sess.companion_body.inv or nil)
-            LoadBodyTraits(inst, sess.companion_body, sess.companion_skill_data)
+            LoadBodyTraits(inst, sess.companion_body)
             if sess.companion_skin_data ~= nil then
                 require("my_friend_replication").RestoreSkin(inst, {
                     my_friend_skin = sess.companion_skin_data,
@@ -827,25 +813,17 @@ local function FinishSwap(_, player)
     elseif sess.phase == "exit" then
         sess.phase = "exit_ready"
         UseBodySpeech(player)
-        AfterSwap(sess, player, function(inst)
+        AfterSwap(sess, player, sess.player_body, function(inst)
             if not inst:IsValid() or SessionFor(inst) ~= sess then return end
             LoadInventory(inst, sess.player_body ~= nil and sess.player_body.inv or nil)
-            local body = sess.player_body
-            local robot = body ~= nil and body.wx78 ~= nil and inst.prefab == "wx78"
-            if not robot then LoadMeters(inst, body ~= nil and body.meters or nil) end
+            LoadBodyTraits(inst, sess.player_body)
             local skin = sess.player_skin_data
             require("my_friend_replication").RestoreSkin(inst, {my_friend_skin = {
                 owner = inst.userid,
-                skin_name = SkinForBody(inst, inst.prefab, skin ~= nil and skin.skin_name),
+                skin_name = SkinForBody(inst.prefab, skin ~= nil and skin.skin_name),
                 clothing = skin ~= nil and skin.clothing or {},
                 skin_mode = skin ~= nil and skin.skin_mode or nil,
             }})
-            if robot then
-                LoadBodyTraits(inst, body)
-            else
-                ApplySkillTree(inst, body ~= nil and body.skill_data or nil)
-                Abigail.LoadBody(inst, body ~= nil and body.abigail or nil)
-            end
             if sess.release_position ~= nil and inst.Physics ~= nil then
                 inst.Physics:Teleport(sess.release_position.x, 0, sess.release_position.z)
             end
@@ -947,79 +925,45 @@ end
 function M.Possess(player, friend)
     if not M.CanPossess(player, friend) then return false end
     local world = World()
+    local sessions = Sessions()
+    if sessions == nil then return false end
     local follower = friend.components.follower
-
     local x, _, z = friend.Transform:GetWorldPosition()
     local px, _, pz = player.Transform:GetWorldPosition()
-    local was_following = follower ~= nil and follower:GetLeader() == player
-    local affinity = friend.components.my_friend_affinity
+    if friend._my_friend_body ~= nil then require("my_friend_body_api").Close(friend, "inventory_transfer") end
+    require("my_friend_commands").Clear(friend)
     local companion_skin_data = SaveSkin(friend)
-    local companion_abigail = Abigail.SaveBody(friend)
-    local player_abigail = Abigail.SaveBody(player)
-    local safe_companion_skin = SkinForBody(player, friend.prefab,
+    local safe_companion_skin = SkinForBody(friend.prefab,
         companion_skin_data ~= nil and companion_skin_data.skin_name or nil)
     local leash = friend.components.petleash
     local companion_pet_data = leash ~= nil and leash:OnSave() or nil
-    local companion_pets = DetachCompanionPets(friend)
-    local sessions = Sessions()
-    if sessions == nil then return false end
-    world._my_friend_possession_active = true
-    require("my_friend_commands").Clear(friend)
-
+    -- Build both snapshots before removing any item or detaching a pet.
+    -- In particular, equipment removal can change the owner's maximum stats.
     local session = {
         userid = player.userid,
         phase = "enter",
-        companion_name = friend:GetDisplayName(),
-        companion_custom_name = friend._my_friend_custom_name,
-        friend_staying = affinity ~= nil and affinity.staying == true or false,
         companion_prefab = friend.prefab,
         companion_id = friend._my_friend_id,
         companion_skin = safe_companion_skin,
         companion_skin_data = companion_skin_data,
-        companion_body = {
-            inv = SaveAndClearInventory(friend),
-            meters = SaveMeters(friend),
-            custom_name = friend._my_friend_custom_name,
-            skill_data = SaveSkillTree(friend),
-            wx78 = WX78.Save(friend),
-            abigail = companion_abigail,
-        },
-        companion_affinity = SaveAffinity(friend),
-        player_body = {
-            inv = SaveAndClearInventory(player),
-            meters = SaveMeters(player),
-            -- The autonomous body represents the companion while the player
-            -- is controlling the companion body, so keep the companion name
-            -- on that entity instead of leaking the player's name into it.
-            custom_name = friend._my_friend_custom_name or friend:GetDisplayName(),
-            skill_data = SaveSkillTree(player),
-            wx78 = WX78.Save(player),
-            abigail = player_abigail,
-        },
-        companion_skill_data = SaveSkillTree(friend),
+        companion_body = CaptureBody(friend),
+        player_body = CaptureBody(player),
         player_prefab = player.prefab,
         player_name = player.name,
-        was_following = was_following,
-        -- Keep the swap snapshot lightweight.  A full GetSaveRecord() of a
-        -- live companion serializes a large entity graph and causes a visible
-        -- server hitch.  Inventory, meters, affinity, skin and home state are
-        -- already captured explicitly above.
-        companion_record = nil,
         companion_position = {x = x, z = z},
-        friend_home = friend._my_friend_home ~= nil and {
-            x = friend._my_friend_home.x,
-            z = friend._my_friend_home.z,
-            mode = friend._my_friend_home.mode,
-        } or nil,
         player_skin_data = SaveSkin(player),
         player_position = {x = px, z = pz},
         position = {x = x, z = z},
-        companion_pets = companion_pets,
         companion_pet_data = companion_pet_data,
     }
     Offline.Token(session)
     CaptureCompanionState(session, friend)
+    session.player_body.custom_name = session.companion_custom_name or session.companion_name
+    world._my_friend_possession_active = true
+    session.companion_pets = DetachCompanionPets(friend)
     sessions[player.userid] = session
+    if session.companion_body.inv ~= nil then InventoryTransfer.Clear(friend) end
+    if session.player_body.inv ~= nil then InventoryTransfer.Clear(player) end
     if follower ~= nil then follower:SetLeader(nil) end
     if friend.StopBrain ~= nil then friend:StopBrain("my_friend_possess") end
     friend:ClearBufferedAction()
@@ -1066,7 +1010,7 @@ end
 function M.Release(player)
     local sess = SessionFor(player)
     local temporary = sess ~= nil and sess.temporary_companion or nil
-    if sess == nil or sess.phase ~= nil or sess._restore_pending
+    if sess == nil or sess.phase ~= nil or sess._restore_pending or sess._needs_restore
         or not IsLiving(temporary) or temporary._my_friend_departing
         or temporary._my_friend_possess_parked
         or not CanStartSwap(player, temporary.prefab) then
@@ -1075,13 +1019,11 @@ function M.Release(player)
     if temporary._my_friend_body ~= nil then require("my_friend_body_api").Close(temporary, "entity_swap") end
     CaptureTemporary(sess)
     local x, _, z = player.Transform:GetWorldPosition()
-    sess.companion_skill_data = SaveSkillTree(player)
     sess.companion_skin_data = SaveSkin(player)
     sess.companion_prefab = player.prefab
-    local abigail = Abigail.SaveBody(player)
-    local body = {inv = SaveAndClearInventory(player), meters = SaveMeters(player),
-        skill_data = sess.companion_skill_data, wx78 = WX78.Save(player),
-        abigail = abigail}
+    local body = {meters = SaveMeters(player), skill_data = SaveSkillTree(player),
+        wx78 = WX78.Save(player), abigail = Abigail.SaveBody(player)}
+    body.inv = SaveAndClearInventory(player)
     body.custom_name = sess.companion_custom_name
     sess.release_body = body
     sess.release_position = {x = x, z = z}
@@ -1094,12 +1036,13 @@ function M.Release(player)
     if sw ~= nil then
         sw.main_data = sw.main_data or {}
         sw.main_data.prefab = sess.player_prefab
-        sw.main_data.skin_base = SkinForBody(player, sess.player_prefab,
+        sw.main_data.skin_base = SkinForBody(sess.player_prefab,
             sess.player_skin_data ~= nil and sess.player_skin_data.skin_name or nil)
     end
     if not StartSwap(player, nil, nil) then
         sw.main_data = previous_main
         LoadInventory(player, body.inv)
+        LoadMeters(player, body.meters)
         sess.phase = nil
         sess.release_body, sess.release_position = nil, nil
         return false
@@ -1177,7 +1120,7 @@ local function ApplyReturn(player, claim)
         if not CanStartSwap(player, nil, true) then return false end
         local previous = deepcopy(sw.main_data)
         sw.main_data.prefab = claim.prefab
-        sw.main_data.skin_base = SkinForBody(player, claim.prefab, claim.skin and claim.skin.skin_name)
+        sw.main_data.skin_base = SkinForBody(claim.prefab, claim.skin and claim.skin.skin_name)
         if not StartSwap(player, nil, nil, true) then sw.main_data = previous end
         return false
     end
@@ -1186,7 +1129,7 @@ local function ApplyReturn(player, claim)
     if claim.skin then
         require("my_friend_replication").RestoreSkin(player, {my_friend_skin = {
             owner = player.userid, clothing = claim.skin.clothing, skin_mode = claim.skin.skin_mode,
-            skin_name = SkinForBody(player, claim.prefab, claim.skin.skin_name),
+            skin_name = SkinForBody(claim.prefab, claim.skin.skin_name),
         }})
     end
     if player.components.named then player.components.named:SetName(claim.name) end

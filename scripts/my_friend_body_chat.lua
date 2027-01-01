@@ -13,10 +13,17 @@ local function Display(data)
         or displayed[data.id] then return end
     displayed[data.id], display_order[#display_order + 1] = true, data.id
     if #display_order > 64 then displayed[table.remove(display_order, 1)] = nil end
-    if ChatHistory ~= nil and ChatHistory.OnSay ~= nil then
+    if ChatHistory ~= nil then
         local icon = type(data.icon) == "string" and #data.icon <= 100
             and data.icon:match("^profileflair_[%w_]+$") and data.icon or Speech.CHAT_ICON
-        ChatHistory:OnSay(0, nil, nil, data.name, data.prefab, data.text, WHITE or {1,1,1,1}, false, false, {icon})
+        -- Already delivered by our own RPC. Do not let the native history
+        -- request use this client-only entry as its cross-shard hash anchor.
+        if ChatHistory.AddToHistory ~= nil and ChatTypes ~= nil then
+            ChatHistory:AddToHistory(ChatTypes.Message, nil, nil, data.name, data.text,
+                {1,1,1,1}, icon, false, true, TEXT_FILTER_CTX_CHAT)
+        elseif ChatHistory.OnSay ~= nil then
+            ChatHistory:OnSay(0, nil, nil, data.name, data.prefab, data.text, {1,1,1,1}, false, false, {icon})
+        end
     end
 end
 local function Send(name, shard, data)

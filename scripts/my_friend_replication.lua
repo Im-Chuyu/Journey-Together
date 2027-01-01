@@ -202,19 +202,7 @@ function M.Configure(inst)
     MarkChanged(inst, false)
 end
 
--- A base skin is per character: applying "wendy_none" to Wilson makes him
--- render as Wendy. Clothing is shared by everyone, so only the base is gated.
-local function BelongsToCharacter(skin, prefab)
-    if type(skin) ~= "string" or skin == "" or type(prefab) ~= "string" then return false end
-    if skin == prefab or skin == prefab .. "_none" then return true end
-    local data = type(GetSkinData) == "function" and GetSkinData(skin) or nil
-    if type(data) == "table" and type(data.base_prefab) == "string" then
-        return data.base_prefab == prefab
-    end
-    -- Skin ids are "<character>_<variant>"; fall back to that when the skin
-    -- database is not reachable, as on a dedicated server.
-    return skin:sub(1, #prefab + 1) == prefab .. "_"
-end
+local BelongsToCharacter = require("my_friend_skins").BelongsToCharacter
 
 -- Restricted characters (Wortox, Wormwood, Wurt, etc.) deliberately start
 -- with the Wilson build when their prefab is spawned outside the normal
@@ -307,7 +295,7 @@ end
 function M.RestoreSkin(inst, data)
     local skinner = inst.components.skinner
     local saved = data ~= nil and (data.my_friend_skin or data.skinner) or nil
-    if skinner == nil or saved == nil then return end
+    if skinner == nil or type(saved) ~= "table" then return end
     if type(POSTACTIVATEHANDSHAKE) == "table" and POSTACTIVATEHANDSHAKE.READY ~= nil
         and inst.userid ~= nil and not inst:HasTag("my_friend")
         and inst._PostActivateHandshakeState_Server ~= POSTACTIVATEHANDSHAKE.READY then
@@ -322,23 +310,24 @@ function M.RestoreSkin(inst, data)
             end
             inst:ListenForEvent("ms_skilltreeinitialized", inst._my_friend_skin_ready_fn)
         end
+        return
     end
     local name = saved.skin_name
-    local clothing = saved.clothing or {}
+    local clothing = type(saved.clothing) == "table" and saved.clothing or {}
     inst._my_friend_skin_owner = saved.owner or inst._my_friend_skin_owner or inst.userid
-    if type(name) == "string" and name ~= "" and not BelongsToCharacter(name, inst.prefab) then
+    if not BelongsToCharacter(name, inst.prefab) then
         -- Left over from a character switch: fall back to this body's default.
-        name = ""
+        name = PREFAB_SKINS ~= nil and PREFAB_SKINS[inst.prefab] ~= nil and inst.prefab .. "_none" or ""
     end
     if inst._my_friend_skin_owner ~= nil then
-        inst.AnimState:AssignItemSkins(inst._my_friend_skin_owner, name or (inst.prefab .. "_none"),
+        inst.AnimState:AssignItemSkins(inst._my_friend_skin_owner, name,
             clothing.body or "", clothing.hand or "", clothing.legs or "", clothing.feet or "")
     end
     M.ApplySkinMode(inst, inst:HasTag("playerghost"))
-    skinner:SetSkinName(type(name) == "string" and name or "", true)
+    skinner:SetSkinName(name, true)
     skinner:ClearAllClothing()
     for _, part in ipairs({"body", "hand", "legs", "feet"}) do
-        local value = saved.clothing ~= nil and saved.clothing[part] or nil
+        local value = clothing[part]
         if type(value) == "string" and value ~= "" then skinner:SetClothing(value) end
     end
     inst:PushEvent("my_friend_skin_changed")

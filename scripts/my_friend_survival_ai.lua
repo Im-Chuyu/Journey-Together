@@ -531,7 +531,7 @@ function M.IsUnderRememberedShade(inst, point)
     end
     local tree = inst._my_friend_shade_tree
     local remembered = inst._my_friend_shade_base
-    local base = inst._my_friend_home or inst._my_friend_base
+    local base = inst._my_friend_hold_point or inst._my_friend_home or inst._my_friend_base
     if remembered ~= nil and base ~= nil
         and (remembered.x ~= base.x or remembered.z ~= base.z) then return false end
     return IsShadeTree(tree) and (point ~= nil and tree:GetDistanceSqToPoint(point)

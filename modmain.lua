@@ -54,8 +54,7 @@ local function IsActualCompanion(inst, allow_ghost)
         and (allow_ghost or not inst:HasTag("playerghost"))
         and Characters.IsCharacter(inst.prefab)
 end
--- Every companion line is registered in STRINGS on both the server and the
--- clients so the vanilla chatter channel can echo it into nearby chat windows.
+-- Resolve the companion's private dialogue keys in each player's language.
 local Speech = require("my_friend_speech")
 Speech.SetChatIcon(GetModConfigData("companion_chat_icon"))
 Speech.BuildStrings()
@@ -94,11 +93,10 @@ if custom_voice_enabled then
     end
 end
 
+local FriendSave = require("my_friend_save")
 if _G.SaveGame ~= nil then
     local OldSaveGame = _G.SaveGame
-    -- The mod environment is a sandbox: pcall, unpack and error are not
-    -- globals here, they have to be reached through GLOBAL.
-    local pcall, unpack, error = _G.pcall, _G.unpack, _G.error
+    local function Pack(...) return {n = _G.select("#", ...), ...} end
     _G.SaveGame = function(...)
         -- SaveGame reads entity.prefab synchronously while building the record
         -- table, so the rename only has to hold for the duration of the call.
@@ -113,12 +111,12 @@ if _G.SaveGame ~= nil then
                 end
             end
         end
-        local results = { pcall(OldSaveGame, ...) }
+        local results = Pack(FriendSave.Call(OldSaveGame, ...))
         for _, entry in ipairs(renamed or {}) do
             if entry.entity:IsValid() then entry.entity.prefab = entry.prefab end
         end
-        if not results[1] then error(results[2], 0) end
-        return unpack(results, 2)
+        if not results[1] then _G.error(results[2], 0) end
+        return _G.unpack(results, 2, results.n)
     end
 end
 local ShardHome = require("my_friend_shard_home")
@@ -690,6 +688,41 @@ local function RemovePlayerIdentity(inst)
     end
 end
 
+-- Register once, whether the character first appears through its native
+-- prefab or is configured directly as an autonomous body.
+local function InstallFriendLoad(inst, configure)
+    if inst._my_friend_load_hook then return end
+    inst._my_friend_load_hook = true
+    local oldload = inst.OnLoad
+    inst.OnLoad = function(self, data, ents)
+        require("my_friend_migration").SelectWorldMemory(data)
+        if oldload ~= nil then oldload(self, data, ents) end
+        if data ~= nil and data.my_friend_companion == true then
+            self._my_friend_custom_name = data.my_friend_custom_name
+            require("my_friend_farewell").Load(self, data)
+            self._my_friend_id = data.my_friend_id
+            require("my_friend_social_ai").LoadCare(self, data.my_friend_care)
+            self._my_friend_is_companion = true
+            self:AddTag("my_friend")
+            self:AddTag("companion")
+            self:AddTag("noplayerindicator")
+            RemovePlayerIdentity(self)
+            BaseAI.OnLoad(self, data)
+            ReviveAI.OnLoad(self, data)
+            CookingAI.OnLoad(self, data)
+            require("my_friend_wathgrithr").Load(self, data)
+            require("my_friend_wickerbottom").Load(self, data)
+            require("my_friend_feed_player").OnLoad(self, data)
+            self._my_friend_shard_homes = data.my_friend_shard_homes or {}
+            configure(self)
+            require("my_friend_equipment").Load(self, data)
+            FriendReplication.RestoreSkin(self, data)
+            require("my_friend_abigail").Load(self, data)
+            PushPanelData(self)
+        end
+    end
+end
+
 local function ConfigureFriend(inst)
     if inst == nil or not inst:IsValid() or not Characters.IsCharacter(inst.prefab) then return end
     if inst._my_friend_configured then return inst end
@@ -698,6 +731,7 @@ local function ConfigureFriend(inst)
     inst._my_friend_id = inst._my_friend_id or tostring(_G.TheWorld.meta.session_identifier)
         .. ":" .. tostring(_G.TheShard:GetShardId()) .. ":" .. tostring(inst.GUID)
     inst:AddTag("my_friend")
+    require("my_friend_voice").Configure(inst)
     inst:AddTag("companion")
     inst:AddTag("noplayerindicator")
     -- The companion uses the vanilla grue component, but darkness damage is
@@ -783,20 +817,24 @@ local function ConfigureFriend(inst)
         local wrapper = Characters.SavePrefab(character)
         local getpersistdata = inst.GetPersistData
         inst.GetPersistData = function(self, ...)
-            if self.prefab ~= wrapper then return getpersistdata(self, ...) end
-            self.prefab = character
-            local ok, data, refs = _G.pcall(getpersistdata, self, ...)
-            self.prefab = wrapper
-            if not ok then _G.error(data, 0) end
-            return data, refs
+            local data, refs
+            if self.prefab == wrapper then
+                self.prefab = character
+                local ok
+                ok, data, refs = FriendSave.Call(getpersistdata, self, ...)
+                self.prefab = wrapper
+                if not ok then _G.error(data, 0) end
+            else
+                data, refs = getpersistdata(self, ...)
+            end
+            return FriendSave.Snapshot(data, wrapper), refs
         end
-        local oldsave, oldload = inst.OnSave, inst.OnLoad
+        local oldsave = inst.OnSave
         inst.OnSave = function(self, data)
             local refs = oldsave ~= nil and oldsave(self, data) or nil
             data.my_friend_companion = true
             data.my_friend_custom_name = self._my_friend_custom_name
-            data.my_friend_abigail_resting = self._my_friend_abigail_resting
-            data.my_friend_abigail_skin = self._my_friend_abigail_skin
+            require("my_friend_abigail").Save(self, data)
             require("my_friend_farewell").Save(self, data)
             require("my_friend_equipment").Save(self, data)
             data.my_friend_id = self._my_friend_id
@@ -804,21 +842,7 @@ local function ConfigureFriend(inst)
             -- Keep the outfit explicit because shard migration rebuilds the
             -- Wendy entity from a save record and may not run the normal
             -- player skin restore path at the same time as the panel replica.
-            if self.components.skinner ~= nil then
-                local clothing = self.components.skinner:GetClothing()
-                local skin_name = self.components.skinner.skin_name
-                if (type(skin_name) ~= "string" or skin_name == "") and clothing ~= nil then
-                    skin_name = clothing.base
-                end
-                data.my_friend_skin = {
-                    skin_name = skin_name,
-                    owner = self._my_friend_skin_owner,
-                    clothing = clothing,
-                    skin_mode = self.components.skinner.skintype,
-                }
-            end
-            data.my_friend_abigail_next = math.max(0,
-                (self._my_friend_abigail_next or 0) - _G.GetTime())
+            data.my_friend_skin = require("my_friend_skins").Capture(self)
             BaseAI.OnSave(self, data)
             ReviveAI.OnSave(self, data)
             CookingAI.OnSave(self, data)
@@ -828,30 +852,7 @@ local function ConfigureFriend(inst)
             require("my_friend_migration").SaveWorldMemory(self, data)
             return refs
         end
-        inst.OnLoad = function(self, data, ents)
-            require("my_friend_migration").SelectWorldMemory(data)
-            if oldload ~= nil then oldload(self, data, ents) end
-            if data ~= nil and data.my_friend_companion then
-                self._my_friend_is_companion = true
-                self:AddTag("my_friend")
-                self:AddTag("companion")
-            end
-            BaseAI.OnLoad(self, data)
-            ReviveAI.OnLoad(self, data)
-            CookingAI.OnLoad(self, data)
-            require("my_friend_wathgrithr").Load(self, data)
-            require("my_friend_wickerbottom").Load(self, data)
-            require("my_friend_feed_player").OnLoad(self, data)
-            FriendReplication.RestoreSkin(self, data)
-            self._my_friend_abigail_resting = data ~= nil and data.my_friend_abigail_resting or nil
-            self._my_friend_abigail_skin = data ~= nil and type(data.my_friend_abigail_skin) == "string"
-                and data.my_friend_abigail_skin or nil
-            require("my_friend_farewell").Load(self, data)
-            require("my_friend_equipment").Load(self, data)
-            self._my_friend_abigail_next = _G.GetTime()
-                + (data ~= nil and data.my_friend_abigail_next or 0)
-            self._my_friend_shard_homes = data ~= nil and data.my_friend_shard_homes or {}
-        end
+        InstallFriendLoad(inst, ConfigureFriend)
         inst._my_friend_save_hooks_added = true
     end
     PushPanelData(inst)
@@ -1020,11 +1021,14 @@ AddPlayerPostInit(function(inst)
     end)
 end)
 
-local OldNetworkingSay = _G.Networking_Say
 local ChatCommands = require("my_friend_chat")
 
 AddModRPCHandler("MyFriends", "ChatCommand", function(player, message, whisper)
-    ChatCommands.Dispatch(player, message, "rpc", whisper)
+    ChatCommands.SafeDispatch(player, message, "rpc", whisper)
+end)
+
+AddSimPostInit(function()
+    ChatCommands.ObserveLocalChat(_G.TheWorld, _G.ChatHistory)
 end)
 
 AddClassPostConstruct("screens/chatinputscreen", function(self)
@@ -1033,36 +1037,17 @@ AddClassPostConstruct("screens/chatinputscreen", function(self)
         local message = screen.chat_edit ~= nil and screen.chat_edit:GetString() or nil
         local whisper = screen.whisper == true
         message = type(message) == "string" and message:match("^%s*(.-%S)%s*$") or nil
-        local result = run(screen, ...)
-        if message ~= nil and message:sub(1, 1) ~= "/"
-            and message:utf8len() <= _G.MAX_CHAT_INPUT_LENGTH then
-            ChatCommands.Forward(_G.ThePlayer, message, "input", whisper)
+        local player = _G.ThePlayer
+        local function AfterSend(...)
+            if message ~= nil and message:sub(1, 1) ~= "/"
+                and message:utf8len() <= _G.MAX_CHAT_INPUT_LENGTH then
+                ChatCommands.SafeForward(player, message, "input", whisper)
+            end
+            return ...
         end
-        return result
+        return AfterSend(run(screen, ...))
     end
 end)
-
-_G.Networking_Say = function(guid, userid, name, prefab, message, colour, whisper, isemote, ...)
-    if _G.TheWorld ~= nil and ChatCommands.IsCommandChat(isemote)
-        and type(message) == "string" then
-        if _G.TheWorld.ismastersim then
-            -- Resolve by userid because a seamless swap changes the entity GUID.
-            for _, online in ipairs(_G.AllPlayers or {}) do
-                if online.userid == userid and online:IsValid()
-                    and not online:HasTag("my_friend") and not online._despawning then
-                    ChatCommands.Dispatch(online, message, "native", whisper == true)
-                    break
-                end
-            end
-        elseif _G.ThePlayer ~= nil and _G.ThePlayer:IsValid()
-            and _G.ThePlayer.userid == userid then
-            -- Dedicated servers may not run the presentation-side chat callback.
-            -- Only the sender forwards it; the RPC authenticates the player.
-            ChatCommands.Forward(_G.ThePlayer, message, "echo", whisper == true)
-        end
-    end
-    return OldNetworkingSay(guid, userid, name, prefab, message, colour, whisper, isemote, ...)
-end
 
 local OldFeedPlayer = _G.ACTIONS.FEEDPLAYER.fn
 _G.ACTIONS.FEEDPLAYER.fn = function(act)
@@ -1523,8 +1508,8 @@ AddPrefabPostInitAny(function(inst)
     if inst._my_friend_skin_net == nil then
         inst._my_friend_skin_net = _G.net_string(inst.GUID, "my_friends.skin", "my_friends_skin_dirty")
     end
-    -- Must run on the server and on every client so the chatter network
-    -- variables are created in the same order on each machine.
+    -- Reserve the same private dialogue channel on every peer. Never replace
+    -- a playable character's native talker or its chatter resolver.
     Speech.Configure(inst)
     if _G.TheWorld.ismastersim then
         local oldpreload = inst.OnPreLoad
@@ -1540,39 +1525,7 @@ AddPrefabPostInitAny(function(inst)
             if oldpreload ~= nil then return oldpreload(self, data, newents) end
         end
     end
-    local oldload = inst.OnLoad
-    inst.OnLoad = function(self, data, ents)
-        require("my_friend_migration").SelectWorldMemory(data)
-        if oldload ~= nil then oldload(self, data, ents) end
-        if data ~= nil and data.my_friend_companion == true then
-            self._my_friend_custom_name = data.my_friend_custom_name
-            self._my_friend_abigail_resting = data.my_friend_abigail_resting
-            self._my_friend_abigail_skin = type(data.my_friend_abigail_skin) == "string"
-                and data.my_friend_abigail_skin or nil
-            require("my_friend_farewell").Load(self, data)
-            self._my_friend_id = data.my_friend_id
-            require("my_friend_social_ai").LoadCare(self, data.my_friend_care)
-            self._my_friend_is_companion = true
-            self:AddTag("my_friend")
-            self:AddTag("companion")
-            self:AddTag("noplayerindicator")
-            RemovePlayerIdentity(self)
-            BaseAI.OnLoad(self, data)
-            ReviveAI.OnLoad(self, data)
-            CookingAI.OnLoad(self, data)
-            require("my_friend_wathgrithr").Load(self, data)
-            require("my_friend_wickerbottom").Load(self, data)
-            require("my_friend_feed_player").OnLoad(self, data)
-            self._my_friend_shard_homes = data.my_friend_shard_homes or {}
-            ConfigureFriend(self)
-            require("my_friend_equipment").Load(self, data)
-            -- This is the initial SpawnSaveRecord load callback. Hooks added
-            -- inside ConfigureFriend do not run retroactively for this load.
-            FriendReplication.RestoreSkin(self, data)
-            self._my_friend_abigail_next = _G.GetTime() + (data.my_friend_abigail_next or 0)
-            PushPanelData(self)
-        end
-    end
+    InstallFriendLoad(inst, ConfigureFriend)
     if not _G.TheWorld.ismastersim then
         inst._my_friend_identity_task = inst:DoPeriodicTask(1, function(self)
             if self:HasTag("my_friend") then
@@ -1605,14 +1558,7 @@ AddPrefabPostInit("reskin_tool", function(inst)
     if not _G.TheWorld.ismastersim or inst.components.spellcaster == nil then return end
     local Abigail = require("my_friend_abigail")
     local caster = inst.components.spellcaster
-    if caster.spell ~= nil then
-        local spell = Abigail.WrapReskin(caster.spell)
-        caster.spell = function(tool, target, pos, doer)
-            local result = spell(tool, target, pos, doer)
-            Abigail.RememberSkin(target, tool)
-            return result
-        end
-    end
+    if caster.spell ~= nil then caster.spell = Abigail.WrapReskin(caster.spell, true) end
     if caster.can_cast_fn ~= nil then
         caster.can_cast_fn = Abigail.WrapReskin(caster.can_cast_fn)
     end
@@ -1625,15 +1571,17 @@ AddPrefabPostInit("abigail", function(inst)
         local result = link(self, player, ...)
         if player ~= nil and player:HasTag("my_friend") then
             require("my_friend_abigail").ConfigureGhost(player, self)
+        elseif player ~= nil and self._my_friend_abigail_owner ~= nil then
+            -- A borrowed Wendy now owns this pet through the native link.
+            self._my_friend_abigail_owner = nil
+            self.reskin_tool_cannot_target_this = nil
         end
         return result
     end
     local save, load = inst.OnSave, inst.OnLoad
     inst.OnSave = function(self, data)
         local refs = save ~= nil and save(self, data) or nil
-        local owner = self._playerlink
         data.my_friend_abigail_owner = self._my_friend_abigail_owner
-            or owner ~= nil and owner._my_friend_id or nil
         return refs
     end
     inst.OnLoad = function(self, data, ents)
@@ -1833,6 +1781,7 @@ local function ConfigureFriendWorld(world)
         data.my_friend_home_pending = self._my_friend_home_pending
         data.my_friend_home_conflicts = self._my_friend_home_conflicts
         data.my_friend_home_received = self._my_friend_home_received
+        FriendSave.WorldFields(data)
         return refs
     end
     world.OnLoad = function(self, data, ents)

@@ -700,6 +700,7 @@ function M.GetBaseReturnDistance(inst)
 end
 
 function M.EnsureBase(inst)
+    if inst._my_friend_hold_point ~= nil then return M.GetBasePoint(inst) end
     -- A manually chosen home replaces the automatic site, and a companion that
     -- joined an old world never looks for one at all.
     if Home.Get(inst) ~= nil then
@@ -3750,7 +3751,7 @@ function M.GetAction(inst)
     if not CanAct(inst) or HasLeader(inst) or inst._my_friend_under_threat then return end
     local action = GetBaseAction(inst)
     if action ~= nil then return action end
-    if inst._my_friend_base == nil or M.IsComplete(inst) then return end
+    if Home.NoConstruction(inst) or inst._my_friend_base == nil or M.IsComplete(inst) then return end
     if not M.CanUseHandToolInCurrentLight(inst) and not LightAI.IsDark(inst) then
         -- A hand-held torch permits picking, looting and carrying, not tool work.
         local needs = {}
@@ -4139,7 +4140,8 @@ function M.OnLoad(inst, data)
     inst._my_friend_discoveries, inst._my_friend_world_resource_query = nil, nil
     ResourceMemory.Load(inst, data ~= nil and data.my_friend_resource_memory, GetTime())
     require("my_friend_exploration").Load(inst, data)
-    local saved = data ~= nil and data.my_friend_base or nil
+    local saved = Home.SavedSites(data)
+    inst._my_friend_base = nil
     -- Home.Load runs last so a manual site always overrides the saved layout.
     if saved ~= nil and type(saved.x) == "number" and type(saved.z) == "number" then
         inst._my_friend_base = {

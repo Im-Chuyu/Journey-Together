@@ -233,6 +233,23 @@ end
 
 M.AddressedMessage = AddressedMessage
 
+-- A short, addressed hold order has the same meaning as the wheel button
+-- while paired. Leave questions and multi-step requests to the model.
+function M.IsHoldMessage(friend, message)
+    local text = AddressedMessage(friend, message)
+    if text == nil then return false end
+    text = text:lower():gsub("，", ","):gsub("。", "."):gsub("！", "!"):gsub("：", ":")
+    text = text:match("^[%s,:!%.]*(.-)[%s,:!%.]*$")
+    for _, command in ipairs(COMMANDS) do
+        if command.id == "hold_position" then
+            for _, word in ipairs(command.words) do
+                if text == word then return true end
+            end
+        end
+    end
+    return false
+end
+
 local function FindCommand(friend, text)
     local id, length = nil, 0
     for _, command in ipairs(COMMANDS) do
@@ -397,11 +414,17 @@ local function Execute(friend, player, id, special, portal)
     end
     -- Waiting in place also works for a companion that already stopped
     -- following, as long as the player is standing next to it.
-    if id == "hold_position" and Policy.GetLeader(friend) ~= player then
-        if Policy.GetLeader(friend) ~= nil
-            or friend:GetDistanceSqToInst(player) > 12^2 then return false end
+    if id == "hold_position" then
+        local leader = Policy.GetLeader(friend)
+        if leader ~= player and (leader ~= nil or friend:GetDistanceSqToInst(player) > 12^2) then return false end
         M.Clear(friend, nil, true)
-        Home.Set(friend, friend:GetPosition(), "hold")
+        if leader == nil then
+            affinity.requests, affinity.staying = {}, true
+            friend._my_friend_last_leader_userid = nil
+        elseif affinity:StopFollowing(player) then
+            require("my_friend_contextual_events").RecordFollowStopped(friend, player)
+        end
+        Home.Hold(friend)
         Reply(friend, "describe_hold")
         Dialogue.Say(friend, "hold_position", player)
         return true
@@ -433,17 +456,6 @@ local function Execute(friend, player, id, special, portal)
             Riding.StopRide(friend)
         end
         Reply(friend, "describe_sit")
-        return true
-    end
-    if id == "hold_position" then
-        -- Stop following and live around this exact spot from now on.
-        local stopped = affinity:StopFollowing(player)
-        if stopped then
-            require("my_friend_contextual_events").RecordFollowStopped(friend, player)
-        end
-        Home.Set(friend, friend:GetPosition(), "hold")
-        Reply(friend, "describe_hold")
-        Dialogue.Say(friend, "hold_position", player)
         return true
     end
     if id == "set_base" then

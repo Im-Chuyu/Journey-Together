@@ -111,7 +111,7 @@ def show_details(parent, title, data):
 
 
 def configure_checkmarks(root, style):
-    """Give the four options a high-contrast tick independent of the Tk theme."""
+    """Use the same tick in the main window and all settings dialogs."""
     import tkinter as tk
 
     size = max(15, round(root.winfo_fpixels("12p")))
@@ -130,7 +130,7 @@ def configure_checkmarks(root, style):
         icons.append(image)
     root.option_icons = icons
     style.element_create("Speech.indicator", "image", icons[0], ("selected", icons[1]), sticky="w", width=size + 7)
-    style.layout("Speech.TCheckbutton", [("Checkbutton.padding", {"sticky": "nswe", "children": [
+    style.layout("TCheckbutton", [("Checkbutton.padding", {"sticky": "nswe", "children": [
         ("Speech.indicator", {"side": "left", "sticky": "w"}),
         ("Checkbutton.focus", {"side": "left", "children": [("Checkbutton.label", {"sticky": "nswe"})]})
     ]})])
@@ -220,7 +220,6 @@ def desktop(store, server, language):
     ttk.Button(setup, text="大模型设置", width=10, command=model_settings).grid(row=0, column=2, padx=4)
     def pairing_settings():
         window = tk.Toplevel(root); window.title("助手设置")
-        ttk.Button(window, text="大模型设置", command=model_settings).pack(anchor="w", padx=12, pady=6)
         ttk.Label(window, text="六位游戏配对码（默认321151，需与模组配置一致）：").pack(anchor="w", padx=12, pady=6)
         game_code = ttk.Entry(window, width=46); game_code.insert(0, store.code); game_code.pack(padx=12)
         ttk.Label(window, text="网页连接码（20～128个ASCII字符，重启后保持不变）：").pack(anchor="w", padx=12, pady=6)
@@ -325,8 +324,8 @@ def desktop(store, server, language):
     update_scene = scene_browser(scene, store, copy)
     options = ttk.Frame(composer)
     auto_send, speak = tk.BooleanVar(value=True), tk.BooleanVar(value=False)
-    ttk.Checkbutton(options, style="Speech.TCheckbutton", text="识别后自动发送", variable=auto_send).grid(row=0, column=0, sticky="w")
-    ttk.Checkbutton(options, style="Speech.TCheckbutton", text="本机念出伙伴回复", variable=speak).grid(row=0, column=1, sticky="w", padx=12)
+    ttk.Checkbutton(options, text="识别后自动发送", variable=auto_send).grid(row=0, column=0, sticky="w")
+    ttk.Checkbutton(options, text="本机念出伙伴回复", variable=speak).grid(row=0, column=1, sticky="w", padx=12)
     broadcast_input = tk.BooleanVar(value=preferences.get("broadcast_input", False))
     whisper_input = tk.BooleanVar(value=preferences.get("whisper_input", False))
     def save_chat_choice():
@@ -342,9 +341,9 @@ def desktop(store, server, language):
         else:
             preferences["broadcast_input"] = broadcast_input.get()
             preferences["whisper_input"] = whisper_input.get()
-    ttk.Checkbutton(options, style="Speech.TCheckbutton", text="以玩家身份同步到游戏聊天", variable=broadcast_input,
+    ttk.Checkbutton(options, text="以玩家身份同步到游戏聊天", variable=broadcast_input,
                     command=save_chat_choice).grid(row=1, column=0, sticky="w")
-    ttk.Checkbutton(options, style="Speech.TCheckbutton", text="开启私聊", variable=whisper_input,
+    ttk.Checkbutton(options, text="开启私聊", variable=whisper_input,
                     command=save_chat_choice).grid(row=1, column=1, sticky="w", padx=12)
     buttons = ttk.Frame(composer)
     buttons.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))

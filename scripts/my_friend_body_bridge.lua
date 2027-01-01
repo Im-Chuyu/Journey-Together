@@ -241,7 +241,7 @@ Poll = function(inst, state)
     state.exchanging, state.last_exchange = true, Clock()
     API.Tick(inst)
     if inst._my_friend_body ~= state then return end
-    if GetTime() >= (state.next_context or math.huge) then
+    if state.ambient_enabled ~= false and GetTime() >= (state.next_context or math.huge) then
         state.next_context = GetTime() + math.random(60, 120)
         API.Observation.RefreshEnvironment(inst, state)
         API.Emit(inst, {kind = "ambient_context"})
@@ -431,6 +431,7 @@ function M.Connect(inst, player, code, relay, attempt, dedicated)
             return
         end
         state.scene_protocol = reply.scene_protocol == 1
+        state.ambient_enabled = reply.ambient_enabled ~= false
         state.token = reply.token
         Poll(inst, state)
     end)

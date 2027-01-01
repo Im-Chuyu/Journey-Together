@@ -24,7 +24,7 @@ You can also address your companion by her current name in chat. Each player has
 | Chat command | Effect |
 | --- | --- |
 | Wendy, follow me | Follows at 25 affinity or higher |
-| Wendy, stay here | Waits here |
+| Wendy, stay here | Waits here and remembers camp |
 | Wendy, new base | Sets up camp at your feet |
 | Wendy, chop trees | Chops at over 50 affinity |
 

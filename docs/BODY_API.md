@@ -37,7 +37,7 @@
 | `cook` | `{"recipe":"frogglebunwich","station":"e8"}` | 在指定空锅用随身食材制作并收取一份指定料理；缺材料、锅忙、科技/角色不适用等返回原因。两份可组合调用两次 |
 | `use_item` | `{"item":"e9","target":"e10","action":"HEAL"}` | 可调用这些物品组件动作及 `query_actions` 查到的原生动作，例如 HEAL、SEW、READ。READ 需要原版 reader 能力 |
 | `interact` | `{"target":"e13","action":"SITON"}` | 对观察结果 `interactions` 公布的 SITON/TURNON/TURNOFF/ACTIVATE 交互；坐下复用原版坐椅子行为，真正坐稳才完成。开关/激活走原版动作和组件条件，不支持任意模组自定义动作 |
-| `emote` | `{"emote":"sit"}` | 播放一次原生表情，例如坐地、挥手、跳舞 |
+| `emote` | `{"emote":"/chicken"}` | 播放一次伙伴表情。支持原版命令名、别名和可选的斜杠。用 `get_capabilities` 查 `emotes.names` 和当前受限动作 `emotes.restricted` |
 | `dismount` | `{}` | 下牛并等骑乘状态解除 |
 | `revive` | `{"item":"e9","target":"e12"}` | 对同分片鬼魂使用随身复活道具，回报复活开始或目标已经复活 |
 | `engage` | `{"target":"e8"}` | 持续追踪并接近当前实体、重复攻击至其死亡/取消/中断；可直接攻击移动目标，无须先move_to；保留武器、生存和跟随距离规则，拒绝攻击时立即反馈 |
@@ -311,7 +311,7 @@ craft原生条件失败时返回同口径材料/科技状态，stage=craft_block
 
 较长的序列回执优先保留末尾步骤，较早的动作见 `execution.completed_actions`，中断批次的实际进度见 `execution.partial_batches`。同一批次在回执和摘要中只计一次。
 
-常规snapshot新增 `base/home/location`，API和网页均传递。`base.known=true`时给出source（manual/automatic）、position、radius、distance、at_base、return_distance、phase、complete；at_base按现有基地设施范围判断（手动基地32，自动基地34），与自主返家距离（手动30、自动12）区分。known=false仅表示当前分片无可用基地记录，不证明位于野外。home公布驻留mode/范围/距离，hold或roam不能当作玩家指定基地。不执行EnsureBase、创建地点或扫描整座基地。
+API 和网页都能从快照读取 `base`、`home` 和 `location`。手动基地半径为 48，自动基地半径为 34，返回距离分别为 46 和 12。`base.known` 表示当前分片是否有基地记录，`base.at_base` 表示伙伴是否在基地范围内。原地待命时，`home.mode` 为 `hold`，`home.position` 是待命点，`base.position` 仍指向原基地。查询只读取已有记录。
 
 `location`只查询脚下tile与当前拓扑节点，提供tile.id/name、topology.index/id/task/room/layout/tags，以及有原生依据时的region.id/source。复用原版ConvertTopologyIdToData，当前节点数据可识别沼泽、草原、桦树林/猪王区域、蜜蜂区域、月岛、寄居蟹岛、猴岛、普通/龙蝇/绿洲沙漠等；人工地皮不代表地形区域，洞穴MonkeyMeadow不识别为猴岛，未知模组区域只返回原始信息。on_platform说明是否站在平台，world说明当前世界prefab。显式terrain观察也附当前location，周围地块细节仍按需查询。无全地图遍历、远端节点/实体扫描或额外定时器，不改存档和跨分片记忆。
 

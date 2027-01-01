@@ -1,8 +1,5 @@
--- Routes every companion line through the vanilla "chatter" network path so
--- nearby players see it both as a speech bubble and in their chat window,
--- exactly like the Hermit Crab. Only a short key travels over the wire; the
--- text itself lives in the selected scripts/languages/<code>/dialogue_lines.lua
--- file on every machine.
+-- Send companion lines on a private channel. The local talker draws bubbles
+-- and ChatHistory applies the player's normal NPC chat preferences.
 local Language = require("my_friend_strings")
 local LanguageFiles = require("my_friend_language")
 
@@ -128,21 +125,6 @@ function M.Text(key, index, argument)
     return line
 end
 
--- Vanilla behaviour, for anything that chatters through a table path.
-local function ResolveVanilla(strid, strtbl)
-    local entries = strtbl:value():split(".")
-    local data = STRINGS
-    for index, entry in ipairs(entries) do
-        data = data[entry]
-        if data == nil then
-            return
-        elseif index == #entries then
-            local id = strid:value()
-            return (id == 0 and data) or data[id]
-        end
-    end
-end
-
 local function IsDynamicKey(key)
     return key == "ai_dynamic" or key:match("^[^/]+/ai_dynamic$") ~= nil
 end
@@ -169,73 +151,68 @@ function M.InstallChatIcon()
     templates._my_friend_chat_icon = true
 end
 
-local function InstallDynamicChatEcho()
-    local history = ChatHistory
-    if history == nil or history._my_friend_dynamic_echo
-        or type(history.OnChatterMessage) ~= "function" then return end
-    local previous = history.OnChatterMessage
-    history.OnChatterMessage = function(self, inst, name_colour, message, colour, icon, background, priority, silent, ...)
-        local talker = inst ~= nil and inst.components ~= nil and inst.components.talker or nil
-        local chatter = talker ~= nil and talker.chatter or nil
-        local raw = chatter ~= nil and chatter.strtbl:value() or nil
-        if inst ~= nil and inst:HasTag("my_friend") then
-            icon, background = M.CHAT_ICON, "playericon_bg_none"
-            if silent and type(raw) == "string"
-                and IsDynamicKey(raw:match("^[^\1]+") or "") then silent = false end
-        end
-        return previous(self, inst, name_colour, message, colour, icon, background, priority, silent, ...)
-    end
-    history._my_friend_dynamic_echo = true
-end
-
--- Client side resolver for talker.chatter. Receives the raw net variables.
-function M.Resolve(inst, strid, strtbl)
-    local raw = strtbl:value()
-    if type(raw) ~= "string" or raw == "" then return end
-    local key, argument = raw, nil
-    local split = raw:find(SEPARATOR, 1, true)
-    if split ~= nil then
-        key, argument = raw:sub(1, split - 1), raw:sub(split + 1)
-    end
-    -- Native chatter normally hides the live notification within 8 units of
-    -- the camera. Explicit model replies should notify nearby players too.
-    -- Resolve runs before OnChatterMessage on both listen hosts and clients.
-    if inst ~= nil and inst:HasTag("my_friend") then InstallDynamicChatEcho() end
-    return M.Text(key, math.max(1, strid:value()), argument)
-        or ResolveVanilla(strid, strtbl)
-end
-
--- Called for every character on both the server and the clients so the chatter
--- network variables are created in the same order on each machine.
-function M.Configure(inst)
-    local talker = inst.components ~= nil and inst.components.talker or nil
-    if talker == nil or inst._my_friend_speech_configured then return end
-    inst._my_friend_speech_configured = true
-    talker.resolvechatterfn = M.Resolve
-    talker:MakeChatter()
-    require("my_friend_voice").Configure(inst)
-end
-
--- Speaks one line. Returns false when the key or index does not exist so the
--- caller can fall back; a missing chatter channel degrades to a local bubble.
-function M.Say(inst, key, index, duration, argument, quiet, chat_echo)
-    if inst == nil or not inst:IsValid() then return false end
-    local talker = inst.components ~= nil and inst.components.talker or nil
-    if talker == nil then return false end
-    index = math.max(1, math.min(255, math.floor(index or 1)))
-    key = M.Key(inst, key)
+local function Show(inst, key, index, duration, argument, echo)
+    local talker = inst.components.talker
+    if talker == nil or not inst:HasTag("my_friend") then return false end
     local text = M.Text(key, index, argument)
     if text == nil then return false end
-    duration = math.max(1, math.min(M.MAX_DURATION, math.floor(duration or 3)))
-    if talker.chatter ~= nil and TheWorld ~= nil and TheWorld.ismastersim then
-        local payload = (argument ~= nil and argument ~= "")
-            and (key .. SEPARATOR .. argument) or key
-        talker:Chatter(payload, index, duration, true, chat_echo == false and 0 or Priority())
-        require("my_friend_voice").PlayLine(inst, key, index)
-        return true
+    -- The private channel carries the bubble. Do not broadcast it a second time.
+    talker:Say(text, duration, true, true, true)
+    if echo and ThePlayer ~= nil and ThePlayer.HUD ~= nil and ChatHistory ~= nil
+        and ChatHistory.OnChatterMessage ~= nil
+        and ThePlayer:GetDistanceSqToInst(inst) <= PLAYER_CAMERA_SEE_DISTANCE_SQ then
+        if not inst:HasTag("monkey") and ThePlayer:HasTag("wonkey") then text = CraftGiberish() end
+        local name, colour = talker.name_colour, talker.colour
+        local silent = not IsDynamicKey(key) and TheFocalPoint ~= nil
+            and TheFocalPoint:GetDistanceSqToInst(inst) <= 8 * 8
+        ChatHistory:OnChatterMessage(inst, name and {name.x, name.y, name.z, 1} or nil,
+            text, colour and {colour.x, colour.y, colour.z, 1} or {1, 1, 1, 1},
+            M.CHAT_ICON, "playericon_bg_none", Priority(), silent)
     end
-    talker:Say(text, duration, quiet == true, false, false, nil, nil, nil, nil,
-        quiet and { my_friend_dialogue = true } or nil)
+    return true
+end
+
+local function OnSpeechDirty(inst)
+    local payload = inst._my_friend_speech_net:value()
+    if payload == nil or payload == "" or not inst:HasTag("my_friend") then return end
+    local index, duration, echo, key, argument = payload:match("^(%d+):([1-7]):([01]):([^\1]+)\1(.*)$")
+    if key ~= nil then Show(inst, key, tonumber(index), tonumber(duration), argument, echo == "1") end
+end
+
+-- Netvars must be registered in the same order before the companion's tags
+-- replicate. Keep them out of the vanilla talker component on every character.
+function M.Configure(inst)
+    if inst._my_friend_speech_net ~= nil then return end
+    inst._my_friend_speech_net = net_string(inst.GUID, "my_friends.speech", "my_friends_speech_dirty")
+    if not TheWorld.ismastersim then
+        inst:ListenForEvent("my_friends_speech_dirty", OnSpeechDirty)
+    end
+end
+
+local function ClearSpeech(inst)
+    inst._my_friend_speech_reset = nil
+    if inst:IsValid() then inst._my_friend_speech_net:set_local("") end
+end
+
+function M.Say(inst, key, index, duration, argument, quiet, chat_echo)
+    if inst == nil or not inst:IsValid() or not inst:HasTag("my_friend")
+        or TheWorld == nil or not TheWorld.ismastersim then return false end
+    index = math.max(1, math.min(255, math.floor(index or 1)))
+    duration = math.max(1, math.min(M.MAX_DURATION, math.floor(duration or 3)))
+    key = M.Key(inst, key)
+    local echo = chat_echo ~= false
+    if not Show(inst, key, index, duration, argument, echo) then return false end
+    local channel = inst._my_friend_speech_net
+    if channel ~= nil then
+        local payload = index .. ":" .. duration .. (echo and ":1:" or ":0:")
+            .. key .. SEPARATOR .. (argument or "")
+        channel:set_local("")
+        channel:set(payload)
+        -- Like native chatter, do not replay an old line on entering range.
+        if inst._my_friend_speech_reset ~= nil then inst._my_friend_speech_reset:Cancel() end
+        inst._my_friend_speech_reset = inst:DoTaskInTime(1, ClearSpeech)
+    end
+    require("my_friend_voice").PlayLine(inst, key, index)
     return true
 end
 

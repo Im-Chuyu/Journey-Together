@@ -131,10 +131,13 @@ class Store:
             raise PairingCodeMismatch("配对码不正确")
         if not isinstance(session, str) or not 1 <= len(session) <= 128:
             raise BridgeError("会话格式不正确")
+        # Let the game skip idle scene uploads when the adapter never initiates chat.
+        capabilities = {"protocol": 1, "scene_protocol": 1,
+                        "ambient_enabled": bool(getattr(self.adapter, "ambient_enabled", True))}
         with self.condition:
             if self.is_connected():
                 if self.session == session:
-                    return {"token": self.token, "protocol": 1, "scene_protocol": 1}
+                    return {"token": self.token, **capabilities}
                 raise BridgeError("已有游戏连接，请先断开")
             self._invalidate_locked()
             self.token, self.session = secrets.token_urlsafe(32), session
@@ -151,7 +154,7 @@ class Store:
             self.condition.notify_all()
         self.notify("connected", companion=data.get("companion"), owner=data.get("owner"))
         LOG.info("game_connected")
-        return {"token": self.token, "protocol": 1, "scene_protocol": 1}
+        return {"token": self.token, **capabilities}
 
     def _assemble(self, data):
         """One bounded upload per authenticated session, committed only on the last part."""

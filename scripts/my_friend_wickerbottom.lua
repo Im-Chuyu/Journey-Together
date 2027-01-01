@@ -12,8 +12,13 @@ local function Key(point)
     return string.format("%.2f:%.2f", point.x, point.z)
 end
 
+local function BookRadius(inst)
+    local site = inst._my_friend_home
+    return site ~= nil and site.mode == "base" and Home.MANUAL_BASE_RADIUS or Home.Radius(inst)
+end
+
 local function InBase(inst, base, point)
-    return (point.x - base.x)^2 + (point.z - base.z)^2 <= Home.Radius(inst)^2
+    return (point.x - base.x)^2 + (point.z - base.z)^2 <= BookRadius(inst)^2
 end
 
 local function Observe(inst, base, stations)
@@ -77,7 +82,7 @@ function M.Scan(inst)
     if base == nil then return end
     -- Explicit discovery only. A read request may refresh the base once if
     -- remembered shelves do not provide its book; idle/store never scan.
-    Observe(inst, base, Discovery.Find(base.x, 0, base.z, Home.Radius(inst),
+    Observe(inst, base, Discovery.Find(base.x, 0, base.z, BookRadius(inst),
         {"structure"}, {"INLIMBO", "burnt", "fire"}))
 end
 

@@ -19,7 +19,7 @@ function M.Send(shard, kind, userid, token, payload)
     local sends = world._my_friend_return_sends
     local key = kind .. ":" .. token
     if sends[key] then return end
-    local text = DataDumper(payload, nil, true)
+    local text = DataDumper(require("my_friend_save").Snapshot(payload, "my_friend_return"), nil, true)
     local total = math.ceil(#text / CHUNK)
     if total > MAX_PARTS then
         print("[MyFriends] Body exchange record exceeds shard transfer limit; retaining " .. token)

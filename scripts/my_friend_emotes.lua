@@ -17,25 +17,81 @@ local function Copy(value)
     return result
 end
 
-local BODY_EMOTES = {sit=true, squat=true, wave=true, happy=true, cry=true, dance=true, angry=true, no=true, joy=true, pose=true}
-function M.BodyData(id)
-    local definition = BODY_EMOTES[id] and GetCommonEmotes ~= nil and GetCommonEmotes()[id] or nil
-    local data = definition ~= nil and definition.data or nil
-    if data == nil or data.requires_validation then return end
-    local result = Copy(data)
-    result.zoom, result.loop = nil, nil
-    return result
+-- NPCs play the game's animations directly. Keep the player command
+-- registry, inventory checks and shared animation definitions untouched.
+local common_source, item_source, definitions, aliases
+local function Registry()
+    local common = GetCommonEmotes ~= nil and GetCommonEmotes() or nil
+    if definitions ~= nil and common_source == common and item_source == EMOTE_ITEMS then return definitions end
+    common_source, item_source = common, EMOTE_ITEMS
+    definitions, aliases = {}, {}
+    local function Register(name, def)
+        if type(name) ~= "string" or type(def) ~= "table" or type(def.data) ~= "table"
+            or def.data.anim == nil or definitions[name] ~= nil then return end
+        definitions[name] = def.data
+        for _, alias in ipairs(def.aliases or {}) do aliases[alias] = name end
+    end
+    for name, def in pairs(common or {}) do Register(name, def) end
+    for _, def in pairs(item_source or {}) do
+        if type(def) == "table" then Register(def.cmd_name, def) end
+    end
+    return definitions
 end
 
-function M.PlayBody(inst, data)
-    if data == nil or inst.sg == nil or Policy.IsBusy(inst)
-        or inst.sg:HasAnyStateTag("sleeping", "floating", "nopredict")
-        or inst.components.inventory:IsHeavyLifting() then return false end
+local function Restriction(inst, data)
     local riding = inst.components.rider ~= nil and inst.components.rider:IsRiding()
-    if (riding and not data.mounted) or (not riding and data.mountonly) then return false end
+    if riding and not data.mounted then return "emote_requires_dismount" end
+    if not riding and data.mountonly then return "emote_requires_mount" end
+    if data.needshat and (inst.components.inventory == nil
+        or inst.components.inventory:GetEquippedItem(EQUIPSLOTS.HEAD) == nil) then return "emote_requires_hat" end
+    if not data.beaver and inst:HasTag("beaver") or not data.moose and inst:HasTag("weremoose")
+        or not data.goose and inst:HasTag("weregoose") then return "emote_wrong_form" end
+end
+
+function M.Catalogue(inst)
+    local names, restricted = {}, {}
+    for name, data in pairs(Registry()) do
+        names[#names + 1] = name
+        restricted[name] = Restriction(inst, data)
+    end
+    table.sort(names)
+    return {names = names, restricted = next(restricted) ~= nil and restricted or nil}
+end
+
+function M.Resolve(id)
+    if type(id) ~= "string" or #id > 64 then return end
+    local name = id:lower():match("^%s*/?([%w_]+)%s*$")
+    local registry = Registry()
+    if registry[name] ~= nil then return name end
+    return aliases[name]
+end
+
+function M.PlayBody(inst, name)
+    local data = Registry()[name]
+    if data == nil then return false, "unknown_emote" end
+    if not inst:HasTag("my_friend") or inst._my_friend_possess_parked
+        or inst.sg == nil or Policy.IsBusy(inst)
+        or inst.sg:HasAnyStateTag("sleeping", "floating", "nopredict")
+        or inst.components.inventory:IsHeavyLifting() then return false, "emote_unavailable" end
+    local reason = Restriction(inst, data)
+    if reason ~= nil then return false, reason end
+    local animation = Copy(data)
+    animation.zoom, animation.loop = nil, nil
     inst.components.locomotor:Clear()
-    inst.sg:GoToState("emote", data)
-    return inst.sg.currentstate.name == "emote"
+    inst.sg:GoToState("emote", animation)
+    if inst.sg.currentstate.name ~= "emote" then return false, "emote_unavailable" end
+    return true
+end
+
+local function Options(inst, anim)
+    local options, matched = {}, nil
+    for _, data in pairs(Registry()) do
+        if Restriction(inst, data) == nil then
+            options[#options + 1] = data
+            if anim ~= nil and Same(anim, data.anim) then matched = data end
+        end
+    end
+    return options, matched
 end
 
 function M.Available(inst, allow_base)
@@ -78,17 +134,7 @@ function M.OnPlayerEmote(player, data)
             or GetTime() < (friend._my_friend_next_emote or 0) then return end
         local current = friend._my_friend_decision
         if current ~= nil and current.task ~= "follow" and current.task ~= "catch_up_mount" then return end
-        local common = GetCommonEmotes ~= nil and GetCommonEmotes() or {}
-        local options, matched = {}, nil
-        for _, definition in pairs(common) do
-            local free = definition.data
-            local riding = friend.components.rider ~= nil and friend.components.rider:IsRiding()
-            if free ~= nil and not free.requires_validation
-                and (not free.mountonly or riding) and (free.mounted or not riding) then
-                options[#options + 1] = free
-                if Same(data.anim, free.anim) then matched = free end
-            end
-        end
+        local options, matched = Options(friend, data.anim)
         local chosen
         if matched ~= nil and math.random() < .7 then chosen = matched
         else
@@ -120,15 +166,7 @@ function M.TryIdle(inst)
     if now < inst._my_friend_idle_emote_after or now < (inst._my_friend_next_emote or 0) then return end
     inst._my_friend_idle_emote_after = now + math.random(30, 60)
     if math.random() >= .5 then return end
-    local riding = inst.components.rider ~= nil and inst.components.rider:IsRiding()
-    local options = {}
-    for _, definition in pairs(GetCommonEmotes ~= nil and GetCommonEmotes() or {}) do
-        local data = definition.data
-        if data ~= nil and data.anim ~= nil and not data.requires_validation
-            and (not data.mountonly or riding) and (data.mounted or not riding) then
-            options[#options + 1] = data
-        end
-    end
+    local options = Options(inst)
     if #options == 0 then return end
     local response = Copy(options[math.random(#options)])
     response.zoom = nil
@@ -142,7 +180,8 @@ function M.Score(inst)
     local request = inst._my_friend_pending_emote
     if request == nil then return 0 end
     if request.expires ~= nil and GetTime() >= request.expires
-        or Policy.GetLeader(inst) ~= request.leader or not M.Available(inst, request.idle_duration ~= nil) then
+        or Policy.GetLeader(inst) ~= request.leader or not M.Available(inst, request.idle_duration ~= nil)
+        or Restriction(inst, request.data) ~= nil then
         inst._my_friend_pending_emote = nil
         return 0
     end

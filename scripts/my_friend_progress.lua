@@ -2,7 +2,7 @@ local Policy = require("my_friend_policy")
 local Navigation = require("my_friend_navigation")
 local M = {TIMEOUT = 7, DISTANCE = .75}
 
-local WAITING = {light_wait = true, thermal_wait = true, dark_standby = true,
+local WAITING = {light_wait = true, thermal_wait = true, dark_standby = true, hold_position = true,
     hurt_wait = true, vigil = true, emote = true, sit = true, farewell = true, command_wait = true}
 
 function M.Mark(inst)

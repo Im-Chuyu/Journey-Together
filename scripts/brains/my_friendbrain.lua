@@ -506,7 +506,7 @@ function MyFriendBrain:OnStart()
             passive = id == "follow" or id == "free" or id == "catch_up"
                 or id == "catch_up_mount" or id == "vigil"
                 or id == "light_wait" or id == "thermal_wait" or id == "greeting" or id == "farewell_wait"
-                or id == "construction_wait" or id == "command_wait" or id == "emote"
+                or id == "construction_wait" or id == "command_wait" or id == "hold_position" or id == "emote"
                 or id == "sit" or id == "expedition" or id == "fishing_wait"
                 or id == "game_sit"
                 or id == "expedition_wait" }
@@ -845,6 +845,37 @@ function MyFriendBrain:OnStart()
             or command.id == "equipment" or command.waiting)
             and (command.special ~= nil and 131 or 103) or 0
     end), StandStill(inst))
+    -- Manual waiting outranks routine chores. Rescue, urgent needs and
+    -- explicit orders can still take over, then we walk back to the marker.
+    local HOLD_PRIORITY = 91
+    local function HoldScore(c)
+        local hold = inst._my_friend_hold_point
+        if hold == nil or hold.automatic or c.leader ~= nil or inst._my_friend_command ~= nil then return 0 end
+        if c.threat or c.hurt or c.hurt_evade or c.thermal or c.dark or c.emergency_food
+            or c.urgent_repair or c.hunger < .4 then return 11 end
+        return HOLD_PRIORITY
+    end
+    Action("hold_return", Alive(function(c)
+        local hold = inst._my_friend_hold_point
+        if HoldScore(c) ~= HOLD_PRIORITY or GetTime() < (inst._my_friend_hold_retry or 0) then return 0 end
+        local pos = inst:GetPosition()
+        return (pos.x - hold.x)^2 + (pos.z - hold.z)^2 > 3^2 and HOLD_PRIORITY + 1 or 0
+    end), function(actor)
+        local marker = actor._my_friend_hold_point
+        if marker == nil then return end
+        local point = Vector3(marker.x, 0, marker.z)
+        local action = BufferedAction(actor, nil, ACTIONS.WALKTO, nil, point)
+        action.arrivedist = 1
+        action:AddFailAction(function()
+            if actor:IsValid() and actor._my_friend_hold_point == marker then
+                actor._my_friend_hold_retry = GetTime() + 5
+            end
+        end)
+        return action
+    end, "正在返回待命地点", 30)
+    Add("hold_position", Alive(HoldScore), StandStill(inst), function()
+        BaseAI.SetTask(inst, "正在原地待命")
+    end)
     Add("assist", Alive(function(c)
         if c.leader == nil or c.leaderdead
             or GetTime() < (inst._my_friend_next_assist or 0) then return 0 end

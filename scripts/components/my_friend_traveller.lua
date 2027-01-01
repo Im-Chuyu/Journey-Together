@@ -54,8 +54,10 @@ end
 
 function Traveller:OnSave()
     if self.record ~= nil or self.exchange_route ~= nil or self.return_receipt ~= nil then
-        return {record = self.record, userid = self.userid, possession = self.possession,
-            exchange_route = self.exchange_route, return_receipt = self.return_receipt}
+        return require("my_friend_save").Snapshot({
+            record = self.record, userid = self.userid, possession = self.possession,
+            exchange_route = self.exchange_route, return_receipt = self.return_receipt,
+        }, "my_friend_traveller")
     end
 end
 

@@ -53,7 +53,7 @@ DEFINITIONS = [
         "offset": field("integer", "Entity page offset from next_offset; keep other filters unchanged.", minimum=0, maximum=10000),
         "container": field("string", "Exact container handle, only with scope=containers.", maxLength=32),
         "contents_offset": field("integer", "Contents page offset from contents_next_offset; requires container and contents=true.", minimum=0, maximum=10000)}, []),
-    ("get_capabilities", "Query native_commands coverage (composable/native_action_only/not_exposed; command IDs are not callable tools) and this character's callable role.actions, passive role.automatic, special role.recipes and equipment_slots. item_actions is a legacy subset; query_actions discovers native item uses. Never invent role abilities.", {}, []),
+    ("get_capabilities", "Query emotes.names and emotes.restricted, native_commands coverage (command IDs are not callable tools), callable role.actions, passive role.automatic, special role.recipes and equipment_slots. Use query_actions for native item uses.", {}, []),
     ("character_skill", "Run an existing mod role action listed by get_capabilities.role.actions, reusing its original script. Supports Abigail modes/recall, role recipes/devices, bookshelf-aware reading, seasoning, lightning spear, Wortox heart operations and Wormwood carried medicine. Bookcases and Sisturns use the player's tile centre at the start of the command. If that site stays blocked, the tool returns placement_blocked. Availability and original conservation/cost rules still apply.", {
         "ability": field("string", maxLength=80), "recipe": field("string", maxLength=80),
         "food": HANDLE, "spice": HANDLE}, ["ability"]),
@@ -116,8 +116,8 @@ DEFINITIONS = [
         "action": field("string", "Legacy uses or an actual action id returned by query_actions.", maxLength=80)}, ["item"]),
     ("interact", "Use a target interaction or SCENE action returned by query_actions. SITON delegates to normal seating and completes only when seated.", {
         "target": HANDLE, "action": field("string", "Known scene interaction or a SCENE action returned by query_actions.", maxLength=80)}, ["target", "action"]),
-    ("emote", "Play a vanilla gesture once, including sit on the ground. A request to sit in a chair uses interact SITON.", {
-        "emote": field("string", enum=["sit", "squat", "wave", "happy", "cry", "dance", "angry", "no", "joy", "pose"])}, ["emote"]),
+    ("emote", "Play a companion gesture once by game command, e.g. kiss, /chicken, robot, wave, dance or sit. For a chair use interact SITON. See get_capabilities.emotes for all names and equipment requirements.", {
+        "emote": field("string", minLength=1, maxLength=64)}, ["emote"]),
     ("dismount", "Get off the current mount and verify the companion is on foot.", {}, []),
     ("revive", "Apply a carried reviver (such as a Telltale Heart, prefab reviver) to a same-shard player ghost using native revival. Check ghost state; do not transfer the heart to their inventory.", {
         "target": HANDLE, "item": HANDLE}, ["target", "item"]),

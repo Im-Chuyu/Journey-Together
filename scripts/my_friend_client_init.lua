@@ -18,16 +18,30 @@ local function InstallPlayerHearingCleanup()
         self._my_friend_hearing_removed = false
         local schedule = inst.DoTaskInTime
         inst.DoTaskInTime = function(owner, delay, fn, ...)
+            -- Only the native zero-delay OnInit receives this component as
+            -- its argument. Leave other mods' timers and listeners alone.
+            if owner ~= inst or delay ~= 0 or select(1, ...) ~= self or self._my_friend_hearing_init_task then
+                return schedule(owner, delay, fn, ...)
+            end
             local task = schedule(owner, delay, function(entity, ...)
-                -- Native OnInit runs later; the component may already be gone.
-                if entity.components.playerhearing ~= self then return end
+                self._my_friend_hearing_init_task = nil
+                if self._my_friend_hearing_removed or not entity:IsValid()
+                    or entity.components.playerhearing ~= self then return end
                 local listen = entity.ListenForEvent
                 entity.ListenForEvent = function(target, event, callback, source)
+                    if target ~= entity or source ~= nil or
+                        (event ~= "equip" and event ~= "unequip" and event ~= "inventoryclosed") then
+                        return listen(target, event, callback, source)
+                    end
                     local guarded = function(receiver, ...)
-                        if not self._my_friend_hearing_removed
-                            and receiver.components.playerhearing == self
-                            and receiver.replica.inventory ~= nil then
+                        if self._my_friend_hearing_removed or receiver.components.playerhearing ~= self then return end
+                        if receiver.replica.inventory ~= nil then
                             return callback(receiver, ...)
+                        elseif self.mufflehat and (event == "inventoryclosed" or event == "unequip") then
+                            -- An inventory can disappear before its final equip
+                            -- notification. Release only this equipment filter.
+                            self.mufflehat = false
+                            self:UpdateDSPTables()
                         end
                     end
                     self._my_friend_hearing_listeners[#self._my_friend_hearing_listeners + 1] = {
@@ -57,9 +71,9 @@ local function InstallPlayerHearingCleanup()
             self.inst:RemoveEventCallback(listener.event, listener.callback, listener.source)
         end
         self._my_friend_hearing_listeners = nil
+        if onremove ~= nil then return onremove(self, ...) end
         for _, dsp in pairs(self.dsptables or {}) do self.inst:PushEvent("popdsp", dsp) end
         self.dsptables = {}
-        if onremove ~= nil then return onremove(self, ...) end
     end
 end
 
